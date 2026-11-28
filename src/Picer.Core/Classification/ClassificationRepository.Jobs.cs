@@ -142,7 +142,7 @@ public sealed partial class ClassificationRepository
         FinishJobs();
         using var select = Sql("""
             SELECT i.job_id,i.image_id,i.fingerprint,i.input,j.config,
-                   CASE WHEN w.attempt_fingerprint=i.fingerprint THEN w.error_code END,j.used+1
+                   CASE WHEN w.attempt_fingerprint=i.fingerprint THEN w.error_code END,j.used+1,i.attempts
             FROM classification_v2_items i
             JOIN classification_v2_jobs j ON j.id=i.job_id
             LEFT JOIN classification_v2_work w ON w.image_id=i.image_id
@@ -153,13 +153,14 @@ public sealed partial class ClassificationRepository
                 WHERE p.plan_id LIKE 'representatives:%' AND p.state IN ('queued','running') AND r.state IN ('pending','waiting')
             ) DESC,j.created_utc,i.image_id LIMIT 1
             """, ("$now", Now));
-        string job; long image; string fingerprint; ClassificationInput input; string config; string? previousError; int callNumber;
+        string job; long image; string fingerprint; ClassificationInput input; string config; string? previousError; int callNumber; int previousAttempts;
         using (var r = select.ExecuteReader())
         {
             if (!r.Read()) return null;
             job = r.GetString(0); image = r.GetInt64(1); fingerprint = r.GetString(2); input = Decode<ClassificationInput>(r.GetString(3)); config = r.GetString(4);
             previousError = r.IsDBNull(5) ? null : r.GetString(5);
             callNumber = r.GetInt32(6);
+            previousAttempts = r.GetInt32(7);
         }
         if (Configuration() is not { Enabled: true } settings || Encode(settings) != config)
         { Execute("UPDATE classification_v2_jobs SET state='paused' WHERE id=$id", ("$id", job)); return null; }
@@ -169,7 +170,8 @@ public sealed partial class ClassificationRepository
         return new ClassificationLease(job, image, token, fingerprint, input, Scalar("SELECT actor FROM classification_v2_jobs WHERE id=$id", ("$id", job)))
             {
                 RetryIncompleteOutput = previousError is "classification_output_incomplete" or "classification_json_invalid" or "classification_empty_needs_review",
-                ReviewEmpty = previousError == "classification_empty_needs_review",
+                ReviewEmpty = previousError == "classification_empty_needs_review"
+                    || (previousError == "classification_json_invalid" && previousAttempts >= 2),
                 JobCallNumber = callNumber
             };
     });

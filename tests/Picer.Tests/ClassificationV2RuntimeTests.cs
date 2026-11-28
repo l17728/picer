@@ -168,9 +168,11 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
         _repo.Configure(config);
         var job = _repo.Start(_repo.Plan(Request(), config).Id, Request());
         var seeds = new List<int>();
+        var schemas = new List<string?>();
         var model = new ClassificationModel((_, _) => Task.FromResult(new byte[] { 255, 216, 255, 217 }), (_, bytes, _) =>
         {
             using var request = System.Text.Json.JsonDocument.Parse(bytes);
+            schemas.Add(request.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("name").GetString());
             seeds.Add(request.RootElement.GetProperty("seed").GetInt32());
             return Task.FromResult("""{"choices":[{"message":{"content":"{"}}]}""");
         });
@@ -181,6 +183,7 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
             using var ready = _db.Command("UPDATE classification_v2_work SET retry_after=NULL");
             ready.ExecuteNonQuery();
         }
+        Assert.Equal(new[] { "household_photo_labels", "household_photo_labels", "review_visible_photo_topics" }, schemas);
         Assert.Equal(42, seeds[0]);
         Assert.Equal(3, seeds.Distinct().Count());
         Assert.Equal(3, _repo.Job(job.Id).UsedCalls);
