@@ -105,3 +105,4 @@ Release 分类专项 93 项全部通过。正式 GUI 构建零警告、零错误
 照片 227、228 在旧版本各经过三次尝试，均以 classification_json_invalid 结束。提交 d0c9425 使第三次领取且上次为 JSON 解析失败的照片进入已有的主体视觉复核流程，继续执行证据、分类词表及新标签建议校验。自动尝试次数仍为三次。回归用例检查三次实际请求的响应契约、采样种子、调用额度及失败状态。
 
 Release 构建零警告、零错误。分类相关测试 173 项、正式 GUI 分类端到端 3 项通过。正式 GUI 为 C:\Users\a\AppData\Local\Picer\engineering-backups\relay-photo-20261128\verification\src\Picer.App\bin\Release\net8.0-windows\win-x64\Picer.App.exe，SHA-256 为 d3210bb677e69ed2fb9237c8d90503a63cd81df2549ee20a1a0d5c2580792ef2，同目录 Picer.Core.dll 为 9ded407b7bbe1a0b573102434b4a49fe9d2bbeff9e5c321d8f136eda0823e322。生产服务器 47.103.99.229 的部署号为 20261128T203646398Z，服务二进制 SHA-256 为 abe27cc1f140c3e4b72374471ec63025e348d70cd13eb14223ed389484b3412b。五库、健康和版本校验通过。通过生产服务的失败重试接口将两项重新加入原任务。
+生产索引复核：照片 227 在重新入队后的第 2 次尝试成功，标签从 111 个更新为 8 个。照片 228 在第 3 次尝试成功，标签从 31 个更新为 1 个。两项均为 succeeded，原任务继续处理后续照片。
