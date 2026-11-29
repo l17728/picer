@@ -113,3 +113,4 @@ Release 构建零警告、零错误。分类相关测试 173 项、正式 GUI �
 
 正式 Release 构建零警告、零错误，GUI 分类端到端 3 项通过。程序为 `C:\Users\a\AppData\Local\Picer\engineering-backups\relay-photo-20261128\verification\src\Picer.App\bin\Release\net8.0-windows\win-x64\Picer.App.exe`，SHA-256 为 `78238a36a87343212ee540a2e751b7d9372fff8edec0c3b841d29dd3bf51e9e6`。同目录 Picer.Core.dll 为 `0c92f4eb9a47eb21067a854194900230f6903a582f004055f7b4ecc8e30c752e`。
 分类专项 174 项全部通过。
+功能提交 c72d76e，GitHub CI 46220034763 的 build-test 和 deployment-safety 均通过。生产部署 20261129T032159961Z 的服务 SHA-256 为 90b196f422c0e8ef33920fdaa70e2e6662c838e1f7c513e7686607b1aa66188c，五库及健康、版本检查均通过。通过生产接口重新入队 1 个失败项。第 591 张在重新入队后的第三次尝试成功，索引内的标签由 197 个更新为 3 个。
