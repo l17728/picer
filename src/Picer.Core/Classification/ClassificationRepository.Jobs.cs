@@ -167,11 +167,12 @@ public sealed partial class ClassificationRepository
         var token = Guid.NewGuid().ToString("N");
         Execute("UPDATE classification_v2_items SET state='leased',lease=$lease,lease_until=$until,attempts=attempts+1 WHERE job_id=$job AND image_id=$image", ("$lease", token), ("$until", DateTimeOffset.UtcNow.AddMinutes(6).ToString("O")), ("$job", job), ("$image", image));
         Execute("UPDATE classification_v2_jobs SET state='running',used=used+1,updated_utc=$now WHERE id=$id", ("$id", job), ("$now", Now));
+        var finalReview = previousAttempts >= 2 && previousError is ("classification_json_invalid" or "classification_transport_failed");
         return new ClassificationLease(job, image, token, fingerprint, input, Scalar("SELECT actor FROM classification_v2_jobs WHERE id=$id", ("$id", job)))
             {
-                RetryIncompleteOutput = previousError is "classification_output_incomplete" or "classification_json_invalid" or "classification_empty_needs_review",
+                RetryIncompleteOutput = finalReview || previousError is "classification_output_incomplete" or "classification_json_invalid" or "classification_empty_needs_review",
                 ReviewEmpty = previousError == "classification_empty_needs_review"
-                    || (previousError == "classification_json_invalid" && previousAttempts >= 2),
+                    || finalReview,
                 JobCallNumber = callNumber
             };
     });

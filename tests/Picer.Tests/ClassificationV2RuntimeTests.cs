@@ -160,8 +160,10 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
         Assert.Equal(2, _repo.Job(job.Id).UsedCalls);
     }
 
-    [Fact]
-    public async Task ReclaimedMalformedResponsesUseDifferentSamplingSeedsWithinTheJobBudget()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReclaimedMalformedResponsesUseDifferentSamplingSeedsWithinTheJobBudget(bool transportFailureOnSecondAttempt)
     {
         Add("sample.jpg");
         var config = Config with { Model = "Qwen3", MaximumCalls = 3 };
@@ -174,6 +176,7 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
             using var request = System.Text.Json.JsonDocument.Parse(bytes);
             schemas.Add(request.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("name").GetString());
             seeds.Add(request.RootElement.GetProperty("seed").GetInt32());
+            if (transportFailureOnSecondAttempt && seeds.Count == 2) throw new TimeoutException();
             return Task.FromResult("""{"choices":[{"message":{"content":"{"}}]}""");
         });
         var worker = new ClassificationWorker(_db.OpenIndependentConnection, model);

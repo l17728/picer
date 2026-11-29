@@ -106,3 +106,10 @@ Release 分类专项 93 项全部通过。正式 GUI 构建零警告、零错误
 
 Release 构建零警告、零错误。分类相关测试 173 项、正式 GUI 分类端到端 3 项通过。正式 GUI 为 C:\Users\a\AppData\Local\Picer\engineering-backups\relay-photo-20261128\verification\src\Picer.App\bin\Release\net8.0-windows\win-x64\Picer.App.exe，SHA-256 为 d3210bb677e69ed2fb9237c8d90503a63cd81df2549ee20a1a0d5c2580792ef2，同目录 Picer.Core.dll 为 9ded407b7bbe1a0b573102434b4a49fe9d2bbeff9e5c321d8f136eda0823e322。生产服务器 47.103.99.229 的部署号为 20261128T203646398Z，服务二进制 SHA-256 为 abe27cc1f140c3e4b72374471ec63025e348d70cd13eb14223ed389484b3412b。五库、健康和版本校验通过。通过生产服务的失败重试接口将两项重新加入原任务。
 生产索引复核：照片 227 在重新入队后的第 2 次尝试成功，标签从 111 个更新为 8 个。照片 228 在第 3 次尝试成功，标签从 31 个更新为 1 个。两项均为 succeeded，原任务继续处理后续照片。
+
+### 传输错误后的最后一次视觉复核（11 月 29 日）
+
+生产照片 591 首次返回无效 JSON，第二次发生传输错误，第三次再度返回无效 JSON 后结束。队列按相同指纹读取上一次错误。此前第三次遇到上一次传输失败时，使用首次请求的采样和响应格式。现在该分支使用主体复核格式及重试采样，继续遵守三次尝试、模型预算和证据校验。回归用例分别覆盖连续无效 JSON 和第二次超时的组合，并检查每次请求格式及实际计费次数。
+
+正式 Release 构建零警告、零错误，GUI 分类端到端 3 项通过。程序为 `C:\Users\a\AppData\Local\Picer\engineering-backups\relay-photo-20261128\verification\src\Picer.App\bin\Release\net8.0-windows\win-x64\Picer.App.exe`，SHA-256 为 `78238a36a87343212ee540a2e751b7d9372fff8edec0c3b841d29dd3bf51e9e6`。同目录 Picer.Core.dll 为 `0c92f4eb9a47eb21067a854194900230f6903a582f004055f7b4ecc8e30c752e`。
+分类专项 174 项全部通过。
