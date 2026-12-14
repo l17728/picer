@@ -1899,6 +1899,23 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
             view is null
                 ? Results.Json(handlers.ListPeople())
                 : Results.Json(handlers.GetPeopleBrowseSnapshot(view, modelVersion, personId, limit ?? 500)));
+        app.MapPost("/api/sync/v2/people/confirm-new", (FacePersonNamingRequest request) =>
+        {
+            using var database = handlers.OpenSpaceConnection();
+            using var transaction = database.BeginTransaction();
+            using var read = database.Command("SELECT epoch FROM mirror_revision WHERE id=1");
+            read.Transaction = transaction;
+            if (read.ExecuteScalar() is not string epoch) return Results.Conflict();
+            try
+            {
+                var result = database.ConfirmNewPerson(request, epoch, transaction);
+                transaction.Commit();
+                return Results.Json(result);
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { error = "invalid_face_person_naming" }); }
+            catch (Exception exception) when (exception is InvalidOperationException or KeyNotFoundException)
+            { return Results.Conflict(new { error = "face_person_naming_conflict" }); }
+        });
         app.MapPost("/api/gateway/v1/sources", (GatewaySourceRegistration request) =>
         {
             try { return Results.Json(handlers.RegisterSource(request.Path)); }

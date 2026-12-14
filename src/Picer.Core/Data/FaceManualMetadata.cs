@@ -1,5 +1,8 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Picer.Core.Gateway;
+using Picer.Core.Identity;
+using Picer.Core.People;
 
 namespace Picer.Core.Data;
 
@@ -7,6 +10,36 @@ public sealed record FaceManualState(long? PersonId,string State,string ModelVer
 
 public sealed partial class PicerDatabase
 {
+    public FacePersonNamingResult ConfirmNewPerson(FacePersonNamingRequest request, string epoch, SqliteTransaction transaction)
+    {
+        var displayName = request.Name?.Trim();
+        if (displayName is null || displayName.Length is < 1 or > 100 || request.FaceIds is null ||
+            request.FaceIds.Length > 5000 || request.FaceIds.Any(id => id <= 0))
+            throw new ArgumentException("invalid_face_person_naming");
+
+        var faceIds = request.FaceIds.Distinct().Order().ToArray();
+        var selected = faceIds.ToHashSet();
+        // The same request can be retried after the response is lost. Its person
+        // edit receipt is committed together with the new person and all faces.
+        var operationId = DeviceAuthorization.Digest(JsonSerializer.Serialize(new
+            { Kind = "face-person-naming", Epoch = epoch, Name = displayName, Faces = faceIds }))[..32];
+        var prior = ReadCurrentMetadataOperation(operationId, transaction);
+        if (prior is not null)
+        {
+            var current = GetMetadataEdits(transaction)
+                .Where(edit => edit.Kind == "face-state" && selected.Contains(edit.EntityId)).ToArray();
+            return new(new PersonRecord(prior.EntityId, prior.Value, "", [prior.Value]), current);
+        }
+
+        var personId = new PeopleService(this).CreateAndAssignFaces(displayName, faceIds, transaction);
+        var edits = GetPendingMetadataEdits(transaction).Where(edit =>
+            edit.Kind == "person" && edit.EntityId == personId ||
+            edit.Kind is "face-state" or "face-rejection" && selected.Contains(edit.EntityId)).ToList();
+        edits.Add(new MetadataEdit("person", personId, "name", displayName, DateTime.UtcNow.ToString("O"), operationId));
+        var accepted = AcceptMetadataEditsInTransaction(edits, transaction);
+        return new(new PersonRecord(personId, displayName, "", [displayName]), accepted);
+    }
+
     private static MetadataEdit NormalizeFaceManualEdit(MetadataEdit edit) => edit.Kind is "face-state" or "video-face-state"
         ? edit with { Value=JsonSerializer.Serialize(ParseFaceManualState(edit.Value)) }
         : edit.Kind is "face-rejection" or "video-face-rejection" ? edit with { Value=JsonSerializer.Serialize(ParseFacePersonRejection(edit.Value)) } : edit;

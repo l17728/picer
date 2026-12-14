@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.Models;
@@ -7,6 +9,89 @@ namespace Picer.Tests;
 
 public sealed class FaceMetadataCausalTests
 {
+    [Fact]
+    public void NamingAGroupAllocatesOnceAndInvalidFacesAreRolledBack()
+    {
+        using var database = CreateDatabase();
+        var request = new FacePersonNamingRequest("new-review-person", [1]);
+        FacePersonNamingResult first;
+        using (var transaction = database.BeginTransaction())
+        {
+            first = database.ConfirmNewPerson(request, "epoch", transaction);
+            transaction.Commit();
+        }
+        Assert.Equal(first.Person.Id, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+        Assert.All(first.Edits, edit => Assert.True(edit.ServerVersion > 0));
+
+        using (var retry = database.BeginTransaction())
+        {
+            var repeated = database.ConfirmNewPerson(request, "epoch", retry);
+            Assert.Equal(first.Person.Id, repeated.Person.Id);
+            Assert.Equal("face-state", Assert.Single(repeated.Edits).Kind);
+            retry.Commit();
+        }
+
+        var people = new PeopleService(database);
+        var count = people.GetAll().Count;
+        using (var invalid = database.BeginTransaction())
+            Assert.Throws<KeyNotFoundException>(() =>
+                database.ConfirmNewPerson(new("invalid-group", [1, long.MaxValue]), "epoch", invalid));
+        Assert.Equal(count, people.GetAll().Count);
+        Assert.Equal(first.Person.Id, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+    }
+
+    [Fact]
+    public async Task ImmediateConfirmationWaitsForAuthoritativeAckAndLeavesUnrelatedEditsPending()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-confirm-ack-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var mirror = CreateDatabase(Path.Combine(root, "mirror.db"));
+            using var server = CreateDatabase(Path.Combine(root, "server.db"));
+            mirror.SaveMirrorCheckpoint(new("fixture-epoch", 0, 0));
+            var people = new PeopleService(mirror);
+            people.ConfirmFace(1, 1);
+            people.Rename(2, "pending-rename");
+            using var handler = new FaceAckHandler(server);
+            using var sync = new IndexSyncClient(new HttpClient(handler) { BaseAddress = new Uri("https://fixture.invalid/") },
+                accountMode: true);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sync.PublishFaceAssignmentsAsync(mirror, [1]));
+            Assert.Contains(mirror.GetPendingMetadataEdits(), edit => edit.Kind == "face-state");
+
+            handler.Accept = true;
+            await sync.PublishFaceAssignmentsAsync(mirror, [1]);
+            Assert.Equal(1, Assert.Single(server.GetAllMirroredFaceAssignments()).PersonId);
+            Assert.NotEmpty(mirror.GetPendingMetadataEdits());
+            Assert.All(mirror.GetPendingMetadataEdits(), edit => Assert.Equal("person", edit.Kind));
+            Assert.Equal(2, handler.Posts);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+    }
+
+    private sealed class FaceAckHandler(PicerDatabase server) : HttpMessageHandler
+    {
+        public bool Accept { get; set; }
+        public int Posts { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Posts++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/sync/v1/metadata-edits", request.RequestUri!.AbsolutePath);
+            Assert.Equal("fixture-epoch", Assert.Single(request.Headers.GetValues("X-Picer-Mirror-Epoch")));
+            var sent = await request.Content!.ReadFromJsonAsync<MetadataEdit[]>(cancellationToken: cancellationToken);
+            Assert.Equal("face-state", Assert.Single(sent!).Kind);
+            IReadOnlyList<MetadataEdit> winners = Accept ? server.AcceptMetadataEdits(sent!) : [];
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(winners) };
+        }
+    }
+
     [Fact]
     public void RemovingAPersonClearsHistoricalImportedRejectionsWithoutRemovingOtherPeople()
     {

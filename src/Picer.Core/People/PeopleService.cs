@@ -1,5 +1,7 @@
 ﻿using Picer.Core.Data;
 
+using Microsoft.Data.Sqlite;
+
 namespace Picer.Core.People;
 
 public sealed record PersonRecord(long Id, string DisplayName, string Description, IReadOnlyList<string> Aliases);
@@ -99,6 +101,15 @@ public sealed class PeopleService(PicerDatabase database)
         EnsureDisplayNameAvailable(displayName);
         var ids = faceIds.Distinct().ToArray();
         using var transaction = database.BeginTransaction();
+        var personId = CreateAndAssignFaces(displayName, ids, transaction);
+        transaction.Commit();
+        return Get(personId)!;
+    }
+
+    internal long CreateAndAssignFaces(string displayName, IReadOnlyList<long> ids, SqliteTransaction transaction)
+    {
+        displayName = NormalizeName(displayName);
+        EnsureDisplayNameAvailable(displayName, transaction: transaction);
         using var insert = database.Command("""
             INSERT INTO people(display_name, created_utc, updated_utc)
             VALUES ($name, $now, $now); SELECT last_insert_rowid();
@@ -131,8 +142,7 @@ public sealed class PeopleService(PicerDatabase database)
             }
             InsertCorrection(faceId, oldPersonId, personId, "create_and_move", transaction);
         }
-        transaction.Commit();
-        return Get(personId)!;
+        return personId;
     }
 
     public void Rename(long personId, string displayName)
@@ -341,7 +351,7 @@ public sealed class PeopleService(PicerDatabase database)
         remove.ExecuteNonQuery();
     }
 
-    private void EnsureDisplayNameAvailable(string displayName, long? exceptPersonId = null)
+    private void EnsureDisplayNameAvailable(string displayName, long? exceptPersonId = null, SqliteTransaction? transaction = null)
     {
         using var command = database.Command("""
             SELECT p.id FROM people p LEFT JOIN person_aliases a ON a.person_id=p.id
@@ -350,6 +360,7 @@ public sealed class PeopleService(PicerDatabase database)
             """);
         command.Parameters.AddWithValue("$name", displayName);
         command.Parameters.AddWithValue("$except", (object?)exceptPersonId ?? DBNull.Value);
+        if (transaction is not null) command.Transaction = transaction;
         if (command.ExecuteScalar() is not null)
             throw new InvalidOperationException($"人物“{displayName}”已经存在，请直接归入已有人物，不能重复创建。");
     }

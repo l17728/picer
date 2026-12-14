@@ -145,6 +145,68 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
         finally { _reviewSyncGate.Release(); }
     }
 
+    public async Task<PersonRecord> CreatePersonAndConfirmFacesAsync(PicerDatabase database, string name,
+        IReadOnlyCollection<long> faceIds, CancellationToken cancellationToken = default)
+    {
+        if (!canWrite) throw new UnauthorizedAccessException("此设备没有编辑照片空间的权限。");
+        await _metadataSyncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var independent = database.OpenIndependentConnection();
+            var request = new FacePersonNamingRequest(name, faceIds.Distinct().ToArray());
+            using var response = await PostMirrorEditAsync("api/sync/v2/people/confirm-new", request, independent, cancellationToken)
+                .ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+                throw new InvalidOperationException("人物名称或服务端索引已变化，请刷新后重试。");
+            response.EnsureSuccessStatusCode();
+            var result = await response.Content.ReadFromJsonAsync<FacePersonNamingResult>(Json, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务端未返回新人物回执。");
+            var confirmed = result.Edits.Where(edit => edit.Kind == "face-state" && edit.ServerVersion > 0 &&
+                    PicerDatabase.ParseFaceManualState(edit.Value) is { State: "confirmed" } state && state.PersonId == result.Person.Id)
+                .Select(edit => edit.EntityId).ToHashSet();
+            if (!confirmed.SetEquals(request.FaceIds))
+                throw new InvalidOperationException("服务端的人脸归属已变化，请刷新后复核。");
+            await WriteDatabaseAsync(() =>
+            {
+                independent.UpsertMirroredPerson(new PersonSummary(result.Person.Id, result.Person.DisplayName, confirmed.Count, 0));
+                independent.MergeMetadataEdits(result.Edits, applyOnlyChangedFields: true);
+            }, cancellationToken).ConfigureAwait(false);
+            return result.Person;
+        }
+        finally { _metadataSyncGate.Release(); }
+    }
+
+    public async Task PublishFaceAssignmentsAsync(PicerDatabase database, IReadOnlyCollection<long> faceIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (!canWrite) throw new UnauthorizedAccessException("此设备没有编辑照片空间的权限。");
+        if (faceIds.Count == 0) return;
+        var selected = faceIds.ToHashSet();
+        await _metadataSyncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var independent = database.OpenIndependentConnection();
+            if (accountMode && independent.GetMirrorCheckpoint() is null)
+                throw new InvalidOperationException("请先刷新照片空间索引，再确认人脸。");
+            var edits = accountMode ? independent.GetPendingMetadataEdits() : independent.GetMetadataEdits();
+            var unconfirmed = false;
+            foreach (var batch in edits.Where(edit => selected.Contains(edit.EntityId) &&
+                         edit.Kind is "face-state" or "face-rejection").Chunk(500))
+            {
+                using var response = await PostMirrorEditAsync("api/sync/v1/metadata-edits", batch, independent, cancellationToken)
+                    .ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                var winners = await response.Content.ReadFromJsonAsync<MetadataEdit[]>(Json, cancellationToken).ConfigureAwait(false)
+                    ?? throw new InvalidDataException("服务端未返回人脸确认回执。");
+                await MergeMetadataAsync(independent, winners, cancellationToken).ConfigureAwait(false);
+                var accepted = winners.ToLookup(edit => (edit.Kind, edit.EntityId, edit.Field, edit.Value));
+                unconfirmed |= batch.Any(edit => !accepted.Contains((edit.Kind, edit.EntityId, edit.Field, edit.Value)));
+            }
+            if (unconfirmed) throw new InvalidOperationException("部分人脸归属未获服务端确认，请刷新人物索引后复核。");
+        }
+        finally { _metadataSyncGate.Release(); }
+    }
+
     public async Task PushMetadataEditsAsync(PicerDatabase database, CancellationToken cancellationToken = default)
     {
         await _metadataSyncGate.WaitAsync(cancellationToken).ConfigureAwait(false);

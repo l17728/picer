@@ -1672,7 +1672,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         try
         {
             var name = NewPersonName;
-            var person = await UiWork.RunDatabaseAsync(() => _peopleService.Create(name));
+            var person = _services.ServiceMode
+                ? await CreateRemotePersonAsync(name, [])
+                : await UiWork.RunDatabaseAsync(() => _peopleService.Create(name));
             NewPersonName = "";
             var summary = new PersonSummary(person.Id, person.DisplayName, 0, 0);
             var insertionIndex = 0;
@@ -1703,18 +1705,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         StatusText = faceIds.Length == 0 ? "正在创建人物…" : $"正在创建人物并归入 {faceIds.Length} 张人脸…";
         try
         {
-            var person = await UiWork.RunDatabaseAsync("People.CreateAndAssignFaces",
-                () =>
+            PersonRecord person;
+            if (_services.ServiceMode)
+            {
+                person = await CreateRemotePersonAsync(name, faceIds);
+                await UiWork.RunDatabaseAsync("People.AuditCreatedPerson", () => RecordActions(person.Id));
+            }
+            else
+            {
+                person = await UiWork.RunDatabaseAsync("People.CreateAndAssignFaces", () =>
                 {
                     var created = _peopleService.CreateAndAssignFaces(name, faceIds);
-                    foreach (var fid in faceIds)
-                    {
-                        var predicted = sourceByFace.GetValueOrDefault(fid);
-                        AuditFaceAction("create_person", fid, created.Id, predicted,
-                            predicted is not null && predicted != created.Id ? "false_positive" : null);
-                    }
+                    RecordActions(created.Id);
                     return created;
                 });
+            }
+            NewPersonName = "";
             await RefreshPeopleDropdownAsync(person.Id);
             _ = RefreshPendingSummaryAsync();
             StatusText = faceIds.Length == 0
@@ -1727,6 +1733,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             await RefreshAsync();
             StatusText = $"创建人物并归类失败，界面已恢复：{exception.Message}";
         }
+
+        void RecordActions(long personId)
+        {
+            foreach (var faceId in faceIds)
+            {
+                var predicted = sourceByFace.GetValueOrDefault(faceId);
+                AuditFaceAction("create_person", faceId, personId, predicted,
+                    predicted is not null && predicted != personId ? "false_positive" : null);
+            }
+        }
+    }
+
+    private Task<PersonRecord> CreateRemotePersonAsync(string name, IReadOnlyCollection<long> faceIds)
+    {
+        var sync = _services.SyncClient ?? throw new InvalidOperationException("照片空间连接尚未就绪。");
+        return sync.CreatePersonAndConfirmFacesAsync(_database, name, faceIds);
     }
 
     [RelayCommand]
@@ -1751,11 +1773,19 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
         var personId = SelectedPerson?.Id ?? SelectedFace.Record.SuggestedPersonId!.Value;
         var personName = SelectedPerson?.DisplayName ?? SelectedFace.Record.SuggestedPersonName!;
-        await UiWork.RunDatabaseAsync(() => _peopleService.ConfirmFace(SelectedFace.Record.FaceId, personId));
-        _services.QueueImmediateRemoteSync("人脸人工确认");
-        _ = RefreshPendingSummaryAsync();
-        await RefreshAsync();
-        StatusText = $"已将所选人脸确认为“{personName}”";
+        var faceId = SelectedFace.Record.FaceId;
+        try
+        {
+            await UiWork.RunDatabaseAsync(() => _peopleService.ConfirmFace(faceId, personId));
+            await PublishConfirmedFacesAsync([faceId]);
+            _ = RefreshPendingSummaryAsync();
+            await RefreshAsync();
+            StatusText = $"已将所选人脸确认为“{personName}”";
+        }
+        catch (Exception exception)
+        {
+            StatusText = $"未完成确认：{exception.Message}";
+        }
     }
 
     [RelayCommand]
@@ -1962,7 +1992,19 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _services.QueueImmediateRemoteSync("人脸自动推荐人工确认");
+        try
+        {
+            await PublishConfirmedFacesAsync([face.FaceId]);
+        }
+        catch (Exception exception)
+        {
+            face.IsAutomaticSuggestion = true;
+            RefreshDisplayedFaces();
+            StatusText = $"本机已记录确认，服务端索引尚未确认：{exception.Message}";
+            AppLogger.Error("同步人脸人工确认失败", exception);
+            return;
+        }
+
         _ = RefreshPendingSummaryAsync();
         try
         {
@@ -1973,6 +2015,26 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             StatusText = $"确认已写入本地索引；界面刷新失败：{exception.Message}";
             AppLogger.Error($"刷新已确认人脸失败：{face.FaceId}", exception);
+        }
+    }
+
+    private async Task PublishConfirmedFacesAsync(IReadOnlyCollection<long> faceIds)
+    {
+        if (!_services.ServiceMode)
+        {
+            _services.QueueImmediateRemoteSync("人脸人工确认");
+            return;
+        }
+
+        try
+        {
+            var sync = _services.SyncClient ?? throw new InvalidOperationException("照片空间连接尚未就绪。");
+            await sync.PublishFaceAssignmentsAsync(_database, faceIds);
+        }
+        catch
+        {
+            _services.QueueImmediateRemoteSync("重试尚未确认的人脸归属");
+            throw;
         }
     }
 
@@ -2025,7 +2087,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 backgroundCompleted = Stopwatch.GetTimestamp();
                 return value;
             });
-            _services.QueueImmediateRemoteSync("人脸重新归类");
+            await PublishConfirmedFacesAsync(faceIds);
             _ = RefreshPendingSummaryAsync();
             var uiResumeMilliseconds = Stopwatch.GetElapsedTime(backgroundCompleted).TotalMilliseconds;
             AppLogger.Info($"FaceMove #{operationId}: database batch completed in {stopwatch.ElapsedMilliseconds - databaseStart} ms; changed={result.Changed}; already-assigned={result.AlreadyAssigned}");
@@ -2372,19 +2434,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             return;
         }
         var name = NewPersonName;
-        var faces = SelectedCandidateCluster.Faces.ToArray();
-        try
-        {
-            var person = await UiWork.RunDatabaseAsync(() =>
-                _peopleService.CreateAndAssignFaces(name, faces.Select(face => face.FaceId)));
-            NewPersonName = "";
-            await RefreshAsync();
-            StatusText = $"已将候选组确认为“{person.DisplayName}”，可继续逐脸纠错";
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"创建人物失败：{exception.Message}";
-        }
+        var faces = SelectedCandidateCluster.Faces.Select(CreateFaceItem).ToArray();
+        await CreatePersonWithFacesAsync(name, faces);
     }
 
     [RelayCommand]
@@ -2397,15 +2448,19 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
         var person = CandidateTargetPerson;
         var faceIds = SelectedCandidateCluster.Faces.Select(face => face.FaceId).Distinct().ToArray();
-        await UiWork.RunDatabaseAsync(() =>
+        try
         {
-            foreach (var faceId in faceIds) _peopleService.MoveFace(faceId, person.Id);
-        });
-        _services.QueueImmediateRemoteSync("候选人物组归类");
-        _ = RefreshPendingSummaryAsync();
-        await RefreshAsync();
-        SelectedPerson = People.FirstOrDefault(value => value.Id == person.Id);
-        StatusText = $"已将候选组中的 {faceIds.Length} 张人脸归入“{person.DisplayName}”";
+            await UiWork.RunDatabaseAsync(() => _peopleService.MoveFaces(faceIds, person.Id));
+            await PublishConfirmedFacesAsync(faceIds);
+            _ = RefreshPendingSummaryAsync();
+            await RefreshAsync();
+            SelectedPerson = People.FirstOrDefault(value => value.Id == person.Id);
+            StatusText = $"已将候选组中的 {faceIds.Length} 张人脸归入“{person.DisplayName}”";
+        }
+        catch (Exception exception)
+        {
+            StatusText = $"未完成候选组归类：{exception.Message}";
+        }
     }
 
     partial void OnSelectedCandidateClusterChanged(CandidateClusterViewModel? value)

@@ -129,7 +129,9 @@ public sealed partial class SpaceSyncApi(AccountStore accounts) : IDisposable
                         return Results.Json(database.AcceptDescriptionBatch(DeviceAuthorization.ReadDocument<DescriptionUploadBatch>(payload, DescriptionUploadBatch.MaxBytes)));
                     return Results.Json(database.AcceptDescriptionUpload(DeviceAuthorization.ReadDocument<DescriptionUpload>(payload, 8 * 1024 * 1024)));
                 }
-                if (path is "/api/sync/v1/metadata-edits" or "/api/sync/v1/face-review-decisions")
+                if (path == "/api/sync/v2/people/confirm-new" && current.Kind != "gui")
+                    return Results.StatusCode(403);
+                if (path is "/api/sync/v1/metadata-edits" or "/api/sync/v1/face-review-decisions" or "/api/sync/v2/people/confirm-new")
                     return ApplyMirrorEdit(context, path, payload, database);
                 var receiver = new SpaceSyncReceiver(database, current);
                 return path switch
@@ -231,6 +233,18 @@ public sealed partial class SpaceSyncApi(AccountStore accounts) : IDisposable
             var edits = DeviceAuthorization.ReadDocument<MetadataEdit[]>(payload, 8 * 1024 * 1024);
             if (edits.Length > 500) throw new ArgumentException("metadata_batch_too_large");
             result = Results.Json(database.AcceptMetadataEditsInTransaction(edits, transaction));
+        }
+        else if (path == "/api/sync/v2/people/confirm-new")
+        {
+            try
+            {
+                var request = DeviceAuthorization.ReadDocument<FacePersonNamingRequest>(payload, 256 * 1024);
+                result = Results.Json(database.ConfirmNewPerson(request, epoch, transaction));
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or KeyNotFoundException)
+            {
+                return Results.Conflict(new { error = "face_person_naming_conflict" });
+            }
         }
         else
         {

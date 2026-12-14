@@ -194,6 +194,7 @@ public static class AccountServiceHost
                 or "/api/sync/v2/catalog-conflicts" or "/api/sync/v2/catalog-conflicts/resolve"
                 or "/api/sync/v2/catalog-retirements/compact"
                 or "/api/sync/v2/media-reference"
+                or "/api/sync/v2/people/confirm-new"
                 or "/api/sync/v2/descriptions"
                 or "/api/sync/v2/descriptions/batch"
                 or "/api/sync/v2/classification-results" or "/api/sync/v2/classification-results/read"
