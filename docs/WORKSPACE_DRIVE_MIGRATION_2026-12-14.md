@@ -62,3 +62,11 @@ GUI 离线目录加载包内 coreclr.dll、显示中文本地模式窗口并正�
 本机 ModelServer 原进程仍使用迁移前的 YuNet 检测器路径，合成图请求返回 yunet_detector_not_configured。经模型控制台仅重启 ModelServer，确认新进程健康并通过 InsightFace 模式的无脸合成图检测。此次未训练模型或使用私有照片。
 
 合成红蓝图视觉识别、英文 WAV 转录和中文 WAV 转录均通过。中文语音服务直连和经控制台代理均成功返回 16 kHz WAV，但多次回归调用在约 6 秒时出现 HTTP 500，与当前单次合成进程的 6 秒超时相符。本次保留原超时设置。临时探针与合成数据位于 G:/picer/artifacts/local-model-regression-20261214。
+
+## 中文 TTS 超时修复
+
+迁移后 9、24、40 字的三个合成样本在旧 6 秒上限下分别于 6.66、6.44、6.56 秒返回 HTTP 500。原生 worker 每次请求会创建 CPU 模型实例；40 字样本脱离 HTTP 层的两次运行均生成有效 WAV，耗时 13.94 和 13.41 秒。
+
+本机 D:/VL-models/manager/tts-server.js 将单次 worker 有界超时设为 30 秒，超时时返回 HTTP 504。保留原请求队列、取消和并发限制。20 秒的隔离端口回归通过，但在实际运行负载下仍有一个 40 字样本超时，最终本机经 8090 控制台代理的三个样本均返回有效 16 kHz WAV，耗时 8.47、9.78、23.56 秒。该变更处理提前截断，模型仍每次加载，响应耗时仍受机器负载和文本长度影响。
+
+仅重启本机中文 TTS。外部脚本 SHA-256 为 ee04d61e5fe4131fc545d1354e95a94c258da42072032744cb3b5cd5382e0975，原文件备份为 D:/VL-models/manager/tts-server.js.before-timeout-fix-20261214。探针结果位于 G:/picer/artifacts/local-model-regression-20261214/tts-port-8090.json。
