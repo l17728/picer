@@ -1,5 +1,5 @@
 ﻿$ErrorActionPreference='Continue'
-$root=(Resolve-Path -LiteralPath 'D:\picer\artifacts').Path
+$root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'artifacts')).Path
 $keep=@('release-v1.5.6','release-candidate-20261112','agent-probe-20261112')
 $cutoff=[datetime]'2026-11-01'
 $dirs=@(Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object {
@@ -14,11 +14,11 @@ $files=@(Get-ChildItem -LiteralPath $root -File -Force | Where-Object {
   ($n -like '*.zip' -or $n -like '*.tar' -or $n -like '*.tar.gz' -or $n -like '*failed*' -or $n -like 'head*.txt' -or $n -like '*.png' -or $n -like '*.jpg' -or $n -like '*.jpeg')
 })
 $all=@($dirs+$files)
-$manifest='D:\picer\artifacts-cleanup-manifest-20261117.txt'
-$csv='D:\picer\artifacts-cleanup-manifest-20261117.csv'
+$manifest=(Join-Path $PSScriptRoot 'artifacts-cleanup-manifest-20261117.txt')
+$csv=(Join-Path $PSScriptRoot 'artifacts-cleanup-manifest-20261117.csv')
 $all | Select-Object FullName,Name,Length,LastWriteTime,PSIsContainer | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
 @('Picer conservative cleanup manifest','Generated: '+(Get-Date -Format o),'Root: '+$root,'Directories: '+$dirs.Count,'Root files: '+$files.Count,'Total entries: '+$all.Count,'Candidates:') + ($all | ForEach-Object { $_.FullName }) | Set-Content -LiteralPath $manifest -Encoding UTF8
-$before=(Get-PSDrive D).Free
+$before=(Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1))).Free
 $deleted=0;$failed=0
 foreach($item in $all){
   try {
@@ -29,12 +29,12 @@ foreach($item in $all){
     $deleted++
   } catch { $failed++; Add-Content -LiteralPath $manifest -Value ('FAILED: '+$item.FullName+' :: '+$_.Exception.Message) }
 }
-$after=(Get-PSDrive D).Free
+$after=(Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1))).Free
 Add-Content -LiteralPath $manifest -Value ('Deleted entries: '+$deleted)
 Add-Content -LiteralPath $manifest -Value ('Failed entries: '+$failed)
-Add-Content -LiteralPath $manifest -Value ('D free before: '+$before)
-Add-Content -LiteralPath $manifest -Value ('D free after: '+$after)
-Add-Content -LiteralPath $manifest -Value ('D free delta: '+($after-$before))
+Add-Content -LiteralPath $manifest -Value ('Drive free before: '+$before)
+Add-Content -LiteralPath $manifest -Value ('Drive free after: '+$after)
+Add-Content -LiteralPath $manifest -Value ('Drive free delta: '+($after-$before))
 Write-Output ('dirs='+$dirs.Count+' files='+$files.Count+' deleted='+$deleted+' failed='+$failed)
 Write-Output ('freeBefore='+$before+' freeAfter='+$after+' delta='+($after-$before))
 Write-Output ('manifest='+$manifest)

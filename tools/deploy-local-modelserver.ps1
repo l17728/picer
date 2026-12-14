@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([string]$ModelRoot = 'D:\VL-models', [string]$SourceDirectory = '', [string]$TrainingArchiveRoot = '')
+param([string]$ModelRoot = $env:PICER_VL_MODEL_ROOT, [string]$SourceDirectory = '', [string]$TrainingArchiveRoot = '')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+if (-not $ModelRoot) { throw 'Pass -ModelRoot or set PICER_VL_MODEL_ROOT.' }
 $ModelRoot = [IO.Path]::GetFullPath($ModelRoot).TrimEnd('\')
 $deploymentId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff')
 $source = if ($SourceDirectory) { [IO.Path]::GetFullPath($SourceDirectory) } else { Join-Path $repo ('artifacts\modelserver-publish\' + $deploymentId) }
@@ -100,6 +101,14 @@ try {
     $content = [regex]::Replace($content, '(?m)^\s*\$env:PICER_CLIP_MODEL_ROOT\s*=.*$', '')
     $clipSetting = '$env:PICER_CLIP_MODEL_ROOT = ' + "'" + $destination.Replace("'", "''") + "'"
     $content = $clipSetting + [Environment]::NewLine + $content
+    foreach ($entry in @{
+        PICER_VL_MODEL_ROOT = $ModelRoot
+        PICER_RUNTIME_ROOT = (Join-Path $repo 'third_party/runtime')
+    }.GetEnumerator()) {
+        $content = [regex]::Replace($content, ('(?m)^\s*\$env:' + $entry.Key + '\s*=.*$'), '')
+        $assignment = '$env:' + $entry.Key + " = '" + $entry.Value.Replace("'", "''") + "'"
+        $content = $assignment + [Environment]::NewLine + $content
+    }
     $setting = '$env:PICER_GPU_WORKER_USE_CUDA = ''1'''
     if ($content -notmatch 'PICER_GPU_WORKER_USE_CUDA') { $content = $setting + [Environment]::NewLine + $content }
     [IO.File]::WriteAllText($launcher, $content, [Text.UTF8Encoding]::new($true))

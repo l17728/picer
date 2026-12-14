@@ -1,4 +1,6 @@
 """Local short-video smoke; do not log generated descriptions or upload to a remote provider."""
+import os as _os
+from pathlib import Path as _Path
 import base64
 import json
 from pathlib import Path
@@ -6,7 +8,7 @@ import time
 import urllib.request
 
 start = time.monotonic()
-data = base64.b64encode(Path('D:/VL-models/samples/fd001-validation.mp4').read_bytes()).decode()
+data = base64.b64encode(Path(str(_Path(_os.environ.get("PICER_VL_MODEL_ROOT") or _Path(__file__).resolve().parents[2] / "VL-models") / "samples/fd001-validation.mp4")).read_bytes()).decode()
 payload = json.dumps({'model': 'Qwen/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M', 'max_tokens': 64,
     'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'Briefly describe the visible scene.'},
         {'type': 'input_video', 'input_video': {'data': data}}]}]}).encode()

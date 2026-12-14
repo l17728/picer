@@ -1,4 +1,4 @@
-﻿param([string]$PackageRoot = 'D:\picer\artifacts\p1-release-20261008\Picer-win-x64', [string]$TestRoot)
+﻿param([string]$PackageRoot = (Join-Path $PSScriptRoot "../artifacts/p1-release-20261008/Picer-win-x64"), [string]$TestRoot)
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($TestRoot)) { $TestRoot = Join-Path $PSScriptRoot '../artifacts/p1-tests' }
 $PackageRoot = (Resolve-Path -LiteralPath $PackageRoot).Path.TrimEnd('\', '/')

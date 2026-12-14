@@ -8,7 +8,7 @@ import base64, json, os, pathlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2, numpy as np
 
-ROOT = pathlib.Path(os.environ.get("PICER_RUNTIME_ROOT", r"D:\picer\third_party\runtime"))
+ROOT = pathlib.Path(os.environ.get("PICER_RUNTIME_ROOT", pathlib.Path(__file__).resolve().parents[1] / "third_party" / "runtime"))
 YU = str(ROOT / "models" / "face" / "face_detection_yunet_2023mar.onnx")
 SF = str(ROOT / "models" / "face" / "face_recognition_sface_2021dec.onnx")
 detector = cv2.FaceDetectorYN.create(YU, "", (320, 320), 0.75, 0.3, 500)

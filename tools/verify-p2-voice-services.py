@@ -1,4 +1,6 @@
 """Local real-model cold/warm probes. Does not certify AEC or ASR accuracy."""
+import os as _os
+from pathlib import Path as _Path
 import argparse
 import base64
 import json
@@ -33,11 +35,11 @@ def send(route, body=b'{}', content_type='application/json', timeout=240):
     with urllib.request.urlopen(request,timeout=timeout) as response:
         return response.read()
 
-sample = Path('D:/VL-models/samples/asr_en.wav').read_bytes()
+sample = Path(str(_Path(_os.environ.get("PICER_VL_MODEL_ROOT") or _Path(__file__).resolve().parents[2] / "VL-models") / "samples/asr_en.wav")).read_bytes()
 boundary = 'picer-'+uuid.uuid4().hex
 multipart = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nqwen3-asr-1.7b\r\n'
              f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode()+sample+f'\r\n--{boundary}--\r\n'.encode()
-image = base64.b64encode(Path('D:/PicerData/app-data/face-thumbs/1.v1.jpg').read_bytes()).decode()
+image = base64.b64encode(Path(str(_Path(_os.environ.get("PICER_LOCAL_DATA_ROOT") or _Path(__file__).resolve().parents[2] / "PicerData") / "app-data/face-thumbs/1.v1.jpg")).read_bytes()).decode()
 vl = json.dumps({'model':'Qwen/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M', 'messages':[{'role':'user','content':[
     {'type':'text','text':'Describe the visible colors in one short sentence.'},
     {'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+image}}]}], 'max_tokens':64}).encode()

@@ -3,6 +3,8 @@
 No labels, embeddings, credentials or image paths are included in reports.
 This does not certify acoustic echo cancellation or face recognition quality.
 """
+import os as _os
+from pathlib import Path as _Path
 import argparse
 import base64
 import concurrent.futures
@@ -18,7 +20,7 @@ import urllib.request
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--key-file', type=Path, default=Path('D:/PicerData/secrets/model-server-api-key.txt'))
+    parser.add_argument('--key-file', type=Path, default=Path(str(_Path(_os.environ.get("PICER_LOCAL_DATA_ROOT") or _Path(__file__).resolve().parents[2] / "PicerData") / "secrets/model-server-api-key.txt")))
     parser.add_argument('--face-sample', type=Path)
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--output', type=Path, default=Path('artifacts/p2-tests/environment.json'))

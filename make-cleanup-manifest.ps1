@@ -1,4 +1,4 @@
-﻿$artifactRoot=(Resolve-Path 'D:\picer\artifacts').Path
+﻿$artifactRoot=(Resolve-Path (Join-Path $PSScriptRoot 'artifacts')).Path
 $keep=@('release-v1.5.6','release-candidate-20261112','agent-probe-20261112')
 $dirs=Get-ChildItem $artifactRoot -Directory | Where-Object {
   $n=$_.Name
@@ -8,7 +8,7 @@ $dirs=Get-ChildItem $artifactRoot -Directory | Where-Object {
 }
 $files=Get-ChildItem $artifactRoot -File | Where-Object { $_.Name -match '(?i)\.(zip|tar|tar\.gz)$|failed|screenshot|^head\d*\.txt$' }
 $items=@($dirs)+@($files)
-$manifest='D:\picer\artifacts-cleanup-manifest-20261117.txt'
+$manifest=(Join-Path $PSScriptRoot 'artifacts-cleanup-manifest-20261117.txt')
 $rows=@()
 foreach($item in $items){$sum=if($item.PSIsContainer){(Get-ChildItem $item.FullName -File -Recurse -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum}else{$item.Length};$rows += [pscustomobject]@{Path=$item.FullName;GB=[math]::Round($sum/1GB,3);Type=if($item.PSIsContainer){'Directory'}else{'File'}}}
 $rows | Sort-Object Path | Format-Table -AutoSize | Out-String -Width 240 | Set-Content $manifest -Encoding UTF8

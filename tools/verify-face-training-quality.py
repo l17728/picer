@@ -3,6 +3,8 @@
 Validation/test groups are frozen across rounds. No artifact is applied and no
 raw embeddings, labels, names or prototypes are written to the result report.
 """
+import os as _os
+from pathlib import Path as _Path
 import argparse
 import collections
 import hashlib
@@ -80,7 +82,7 @@ if not all(any(s['split']==split for s in samples) for split in ('train','valida
     raise SystemExit('Independent training/validation/test data missing')
 if not any(s['split']=='validation' for s in negatives):
     raise SystemExit('Independent validation negatives missing')
-key = Path('D:/PicerData/secrets/model-server-api-key.txt').read_text(encoding='utf-8-sig').strip()
+key = Path(str(_Path(_os.environ.get("PICER_LOCAL_DATA_ROOT") or _Path(__file__).resolve().parents[2] / "PicerData") / "secrets/model-server-api-key.txt")).read_text(encoding='utf-8-sig').strip()
 def request(route, payload=None, raw=False):
     req = urllib.request.Request('http://127.0.0.1:8091/api/face-training/'+route,
         data=json.dumps(payload).encode() if payload is not None else None,

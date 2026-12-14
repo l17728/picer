@@ -1,6 +1,17 @@
 """Face training worker. Reads one JSON job and writes one artifact."""
 import base64, json, os, sys, uuid, datetime
+from pathlib import Path
 import torch
+
+def runtime_face_model(filename):
+    configured = os.environ.get("PICER_RUNTIME_ROOT")
+    if configured:
+        return str(Path(configured) / "models" / "face" / filename)
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "picer.paths.json").is_file():
+            return str(parent / "third_party" / "runtime" / "models" / "face" / filename)
+    return ""
+
 
 _SESSION_CACHE = {}
 _DETECTOR_CACHE = {}
@@ -38,15 +49,18 @@ def enrich_insightface_embeddings(samples, model_version):
         "facex-zoo": "PICER_FACEX_ZOO_MODEL_PATH",
     }[model_version]
     model_path = os.environ.get(env_name, "")
-    if not model_path:
-        model_path = {
-            "PICER_SFACE_MODEL_PATH": r"D:\picer\third_party\runtime\models\face\face_recognition_sface_2021dec.onnx",
-            "PICER_INSIGHTFACE_MODEL_PATH": r"D:\VL-models\models\insightface\w600k_r50.onnx",
-            "PICER_ARCFACE_MODEL_PATH": r"D:\VL-models\models\candidates\arcface.onnx",
-            "PICER_ADAFACE_MODEL_PATH": r"D:\VL-models\models\candidates\adaface_ir_18.onnx",
-            "PICER_ARCFACE_PADDLE_MODEL_PATH": r"D:\VL-models\models\candidates\arcface_paddle.onnx",
-            "PICER_FACEX_ZOO_MODEL_PATH": r"D:\VL-models\models\candidates\facex_zoo.onnx",
+    if not model_path and model_version == "sface":
+        model_path = runtime_face_model("face_recognition_sface_2021dec.onnx")
+    root = os.environ.get("PICER_VL_MODEL_ROOT")
+    if not model_path and root and model_version != "sface":
+        relative_path = {
+            "PICER_INSIGHTFACE_MODEL_PATH": "insightface/w600k_r50.onnx",
+            "PICER_ARCFACE_MODEL_PATH": "candidates/arcface.onnx",
+            "PICER_ADAFACE_MODEL_PATH": "candidates/adaface_ir_18.onnx",
+            "PICER_ARCFACE_PADDLE_MODEL_PATH": "candidates/arcface_paddle.onnx",
+            "PICER_FACEX_ZOO_MODEL_PATH": "candidates/facex_zoo.onnx",
         }[env_name]
+        model_path = str(Path(root) / "models" / relative_path)
     if not model_path:
         raise ValueError(f"{model_version} model path is not configured")
     # CPU is the deterministic fallback. CUDA is opt-in because an installed
@@ -124,7 +138,7 @@ def detect_and_embed(request):
     import cv2, numpy as np
     detector_path = os.environ.get(
         "PICER_YUNET_MODEL_PATH",
-        r"D:\picer\third_party\runtime\models\face\face_detection_yunet_2023mar.onnx")
+        runtime_face_model("face_detection_yunet_2023mar.onnx"))
     if not os.path.isfile(detector_path):
         raise ValueError("yunet_detector_not_configured")
     detector = _DETECTOR_CACHE.get(detector_path)

@@ -1,10 +1,12 @@
 param(
-    [string]$WebRtcRoot = "D:\webrtc\src",
+    [string]$WebRtcRoot = $env:PICER_WEBRTC_ROOT,
     [string]$Configuration = "Release",
     [string]$RuntimeDirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $WebRtcRoot) { throw "Pass -WebRtcRoot or set PICER_WEBRTC_ROOT." }
+$WebRtcRoot = (Resolve-Path -LiteralPath $WebRtcRoot).Path
 $sourceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent (Split-Path -Parent $sourceRoot)
 $RuntimeDirectory = if ([string]::IsNullOrWhiteSpace($RuntimeDirectory)) {
@@ -22,8 +24,9 @@ Copy-Item -LiteralPath (Join-Path $sourceRoot "picer_aec3.cc") -Destination $tar
 Copy-Item -LiteralPath (Join-Path $sourceRoot "BUILD.gn") -Destination $targetRoot -Force
 
 $env:DEPOT_TOOLS_WIN_TOOLCHAIN = "0"
-$env:vs2022_install = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
-$env:PATH = "D:\webrtc\depot_tools;$WebRtcRoot\third_party\ninja;$env:PATH"
+if (-not $env:vs2022_install) { $env:vs2022_install = Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Microsoft Visual Studio\2022\BuildTools" }
+$depotTools = Join-Path (Split-Path -Parent $WebRtcRoot) "depot_tools"
+$env:PATH = "$depotTools;$WebRtcRoot\third_party\ninja;$env:PATH"
 $isDebug = if ($Configuration -eq "Debug") { "true" } else { "false" }
 $gnArgs = "is_debug=$isDebug " + 'target_cpu=\"x64\" rtc_include_tests=false rtc_build_examples=false rtc_enable_protobuf=false is_component_build=false use_remoteexec=false treat_warnings_as_errors=false'
 $rootBuildContent = [IO.File]::ReadAllText($rootBuild)

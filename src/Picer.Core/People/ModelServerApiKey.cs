@@ -12,7 +12,7 @@ internal static class ModelServerApiKey
         {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".picer", "model-server-key"),
             Path.Combine(Environment.GetEnvironmentVariable("PICER_DATA_ROOT") ?? string.Empty, "secrets", "model-server-api-key.txt"),
-            @"D:\PicerData\secrets\model-server-api-key.txt"
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Picer", "secrets", "model-server-api-key.txt")
         };
         foreach (var path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {

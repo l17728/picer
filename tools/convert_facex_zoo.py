@@ -1,4 +1,6 @@
 """Convert the published FaceX-Zoo ResNet-IR checkpoint to ONNX."""
+import os as _os
+from pathlib import Path as _Path
 import argparse
 import sys
 from pathlib import Path
@@ -15,7 +17,7 @@ def main() -> None:
     sys.path.insert(0, str(root))
     # The checkpoint published under the Resnet50-ir FaceX-Zoo experiment
     # contains a `backbone.*` state dict and a classification head.
-    sys.path.insert(0, r"D:\VL-models\facex-zoo-src")
+    sys.path.insert(0, str(_Path(_os.environ.get("PICER_VL_MODEL_ROOT") or _Path(__file__).resolve().parents[2] / "VL-models") / "facex-zoo-src"))
     from backbone.ResNets import Resnet
 
     checkpoint = torch.load(args.checkpoint, map_location="cpu")

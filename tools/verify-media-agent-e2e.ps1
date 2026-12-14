@@ -1,8 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$IndexService = "https://127.0.0.1:8445",
-    [string]$TokenPath = "D:\PicerData\secrets\model-server-api-key.txt",
-    [string]$FaceSample = "D:\PicerData\app-data\face-thumbs\1.v1.jpg"
+    [string]$TokenPath = $(Join-Path $(if ($env:PICER_LOCAL_DATA_ROOT) { $env:PICER_LOCAL_DATA_ROOT } else { Join-Path $PSScriptRoot "../../PicerData" }) "secrets/model-server-api-key.txt"),
+    [string]$FaceSample = $(Join-Path $(if ($env:PICER_LOCAL_DATA_ROOT) { $env:PICER_LOCAL_DATA_ROOT } else { Join-Path $PSScriptRoot "../../PicerData" }) "app-data/face-thumbs/1.v1.jpg")
 )
 
 $ErrorActionPreference = "Stop"

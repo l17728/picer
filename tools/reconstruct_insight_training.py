@@ -1,9 +1,11 @@
 """Rebuild a usable InsightFace training artifact from the local confirmed set."""
+import os as _os
+from pathlib import Path as _Path
 import json, sqlite3, struct, hashlib, sys, time, urllib.request
 
-DB = r"D:\PicerData\app-data\picer.db"
+DB = str(_Path(_os.environ.get("PICER_LOCAL_DATA_ROOT") or _Path(__file__).resolve().parents[2] / "PicerData") / "app-data/picer.db")
 BASE = "http://127.0.0.1:8090/picer/"
-KEY = open(r"D:\PicerData\secrets\model-server-api-key.txt", encoding="utf-8").read().strip()
+KEY = open(str(_Path(_os.environ.get("PICER_LOCAL_DATA_ROOT") or _Path(__file__).resolve().parents[2] / "PicerData") / "secrets/model-server-api-key.txt"), encoding="utf-8").read().strip()
 
 def request(method, path, payload=None):
     data = None if payload is None else json.dumps(payload).encode()
