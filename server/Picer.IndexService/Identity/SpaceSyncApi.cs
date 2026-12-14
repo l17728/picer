@@ -133,6 +133,10 @@ public sealed partial class SpaceSyncApi(AccountStore accounts) : IDisposable
                     return Results.StatusCode(403);
                 if (path is "/api/sync/v1/metadata-edits" or "/api/sync/v1/face-review-decisions" or "/api/sync/v2/people/confirm-new")
                     return ApplyMirrorEdit(context, path, payload, database);
+                if (path is "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification")
+                    return current.Kind == "gui"
+                        ? ApplyFaceClassification(context, path, payload, database, current)
+                        : Results.StatusCode(403);
                 var receiver = new SpaceSyncReceiver(database, current);
                 return path switch
                 {

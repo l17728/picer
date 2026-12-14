@@ -6,6 +6,7 @@ using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.Identity;
 using Picer.Core.Models;
+using Picer.Core.People;
 using Picer.IndexService;
 using Picer.IndexService.Identity;
 
@@ -96,6 +97,33 @@ public sealed class AccountFaceConfirmationTests
             var person = Assert.Single(people!);
             Assert.Equal(confirmed.Person.Id, person.Id);
             Assert.Equal(1, person.ConfirmedFaceCount);
+
+            async Task<HttpResponseMessage> PostClassificationAsync<T>(DeviceAccountClient client, string route, T data)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, "api/sync/v2/people/" + route)
+                    { Content = JsonContent.Create(data) };
+                request.Headers.Add("X-Picer-Mirror-Epoch", epoch);
+                return await client.SpaceClient.SendAsync(request, token);
+            }
+
+            var ignore = new FaceClassificationChange([1], "ignore");
+            using var noPermission = await PostClassificationAsync(reader, "classify", ignore);
+            Assert.Equal(HttpStatusCode.Forbidden, noPermission.StatusCode);
+            using var ignored = await PostClassificationAsync(editor, "classify", ignore);
+            ignored.EnsureSuccessStatusCode();
+            var result = await ignored.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.NotNull(result?.UndoToken);
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Equal("ignored", Assert.Single(database.GetFaceReviewDecisions()).State);
+
+            var undo = new FaceClassificationUndoRequest(result!.UndoToken!);
+            using var anotherEditor = await PairAsync(true);
+            using var wrongDevice = await PostClassificationAsync(anotherEditor, "undo-classification", undo);
+            Assert.Equal(HttpStatusCode.Conflict, wrongDevice.StatusCode);
+            using var restored = await PostClassificationAsync(editor, "undo-classification", undo);
+            restored.EnsureSuccessStatusCode();
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Equal(confirmed.Person.Id, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
         }
         finally
         {

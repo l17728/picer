@@ -15,14 +15,18 @@ public sealed record PersonQueryMention(PersonRecord Person, string MatchedName,
 /// Stores user-confirmed identities separately from clustering suggestions.
 /// User assignments and rejections always take precedence over later model runs.
 /// </summary>
-public sealed class PeopleService(PicerDatabase database)
+public sealed partial class PeopleService(PicerDatabase database)
 {
     public void RecordTrainingAction(FaceUserActionEvent action)
+        => RecordTrainingAction(action, null);
+
+    private void RecordTrainingAction(FaceUserActionEvent action, SqliteTransaction? transaction)
     {
         using var command = database.Command("""
             INSERT INTO face_user_action_events(face_id, person_id, action, occurred_utc, source, correlation_id)
             VALUES($face,$person,$action,$time,$source,$correlation)
             """);
+        command.Transaction = transaction;
         command.Parameters.AddWithValue("$face", action.FaceId);
         command.Parameters.AddWithValue("$person", (object?)action.PersonId ?? DBNull.Value);
         command.Parameters.AddWithValue("$action", action.Action);
@@ -460,8 +464,16 @@ public sealed class PeopleService(PicerDatabase database)
     {
         var ids = faceIds.Distinct().ToArray();
         if (ids.Length == 0) return new FaceMoveResult(0, 0, 0);
-        var alreadyAssigned = 0;
         using var transaction = database.BeginTransaction();
+        var result = MoveFacesCore(ids, newPersonId, transaction);
+        transaction.Commit();
+        foreach (var faceId in ids) RecordTrainingAction(new FaceUserActionEvent(faceId, newPersonId, "assign", DateTime.UtcNow));
+        return result;
+    }
+
+    private FaceMoveResult MoveFacesCore(long[] ids, long newPersonId, SqliteTransaction transaction)
+    {
+        var alreadyAssigned = 0;
         EnsurePersonExists(newPersonId, transaction);
         foreach (var faceId in ids)
         {
@@ -490,14 +502,18 @@ public sealed class PeopleService(PicerDatabase database)
             }
             InsertCorrection(faceId, oldPersonId, newPersonId, "move", transaction);
         }
-        transaction.Commit();
-        foreach (var faceId in ids) RecordTrainingAction(new FaceUserActionEvent(faceId, newPersonId, "assign", DateTime.UtcNow));
         return new FaceMoveResult(ids.Length, ids.Length - alreadyAssigned, alreadyAssigned);
     }
 
     public void MoveFaceToUnassigned(long faceId)
     {
         using var transaction = database.BeginTransaction();
+        MoveFaceToUnassignedCore(faceId, transaction);
+        transaction.Commit();
+    }
+
+    private void MoveFaceToUnassignedCore(long faceId, SqliteTransaction transaction)
+    {
         EnsureFaceExists(faceId, transaction);
         using var old = database.Command("SELECT person_id FROM face_person_assignments WHERE face_id=$face");
         old.Transaction = transaction;
@@ -513,7 +529,6 @@ public sealed class PeopleService(PicerDatabase database)
         review.Parameters.AddWithValue("$face", faceId);
         review.ExecuteNonQuery();
         InsertCorrection(faceId, oldPersonId, null, "move_to_unassigned", transaction);
-        transaction.Commit();
     }
 
     public bool IgnoreFace(long faceId) => IgnoreFaces([faceId]).Changed > 0;
@@ -522,8 +537,16 @@ public sealed class PeopleService(PicerDatabase database)
     {
         var ids = faceIds.Distinct().ToArray();
         if (ids.Length == 0) return new FaceIgnoreResult(0, 0, 0);
-        var changed = 0;
         using var transaction = database.BeginTransaction();
+        var result = IgnoreFacesCore(ids, transaction);
+        transaction.Commit();
+        foreach (var faceId in ids) RecordTrainingAction(new FaceUserActionEvent(faceId, null, "ignore", DateTime.UtcNow));
+        return result;
+    }
+
+    private FaceIgnoreResult IgnoreFacesCore(long[] ids, SqliteTransaction transaction)
+    {
+        var changed = 0;
         foreach (var faceId in ids)
         {
             EnsureFaceExists(faceId, transaction);
@@ -558,8 +581,6 @@ public sealed class PeopleService(PicerDatabase database)
                 changed++;
             }
         }
-        transaction.Commit();
-        foreach (var faceId in ids) RecordTrainingAction(new FaceUserActionEvent(faceId, null, "ignore", DateTime.UtcNow));
         return new FaceIgnoreResult(ids.Length, changed, ids.Length - changed);
     }
 

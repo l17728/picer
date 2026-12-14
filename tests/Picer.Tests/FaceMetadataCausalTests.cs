@@ -10,6 +10,47 @@ namespace Picer.Tests;
 public sealed class FaceMetadataCausalTests
 {
     [Fact]
+    public void UndoIgnoreRestoresSuggestedGroupAndRejectsStaleReceipts()
+    {
+        using var database = CreateDatabase();
+        var people = new PeopleService(database);
+        Assert.True(people.SuggestFace(1, 1, .98));
+        var receipt = people.ApplyClassificationChange(new([1], "ignore"));
+        Assert.Equal(1, receipt.Changed);
+        Assert.Equal("ignored", Assert.Single(database.GetFaceReviewDecisions()).State);
+        Assert.Empty(new Picer.Core.Vision.VisionAnalysisRepository(database).GetSuggestedPersonGroups());
+
+        people.UndoClassificationChange(receipt);
+        var group = Assert.Single(new Picer.Core.Vision.VisionAnalysisRepository(database).GetSuggestedPersonGroups());
+        Assert.Equal(1, group.PersonId);
+        Assert.Equal(1, Assert.Single(group.Faces).FaceId);
+        Assert.Equal("active", Assert.Single(database.GetFaceReviewDecisions()).State);
+        Assert.Throws<InvalidOperationException>(() => people.UndoClassificationChange(receipt));
+
+        var next = people.ApplyClassificationChange(new([1], "ignore"));
+        people.ConfirmFace(1, 2);
+        Assert.Throws<InvalidOperationException>(() => people.UndoClassificationChange(next));
+        Assert.Equal(2, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+    }
+
+    [Fact]
+    public void UndoMoveRestoresOriginalIdentityAndRejectionState()
+    {
+        using var database = CreateDatabase();
+        var people = new PeopleService(database);
+        people.ConfirmFace(1, 1);
+        people.MarkNotThisPerson(1, 2);
+        var receipt = people.ApplyClassificationChange(new([1], "move", 2));
+        Assert.Equal(2, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+
+        people.UndoClassificationChange(receipt);
+        Assert.Equal(1, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+        var rejections = database.GetMetadataEdits().Where(edit => edit.Kind == "face-rejection").ToArray();
+        Assert.Contains(rejections, edit => edit.Field == "1" && !PicerDatabase.ParseFacePersonRejection(edit.Value).Rejected);
+        Assert.Contains(rejections, edit => edit.Field == "2" && PicerDatabase.ParseFacePersonRejection(edit.Value).Rejected);
+    }
+
+    [Fact]
     public void NamingAGroupAllocatesOnceAndInvalidFacesAreRolledBack()
     {
         using var database = CreateDatabase();

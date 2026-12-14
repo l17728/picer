@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.DataProtection;
 using Picer.Core.Identity;
 using Picer.Core.Logging;
 
@@ -38,6 +39,7 @@ public static class AccountServiceHost
         builder.Services.AddSingleton(_ => new AccountRuntimeLease(accounts.Root));
         builder.Services.AddSingleton<SpaceRuntimePool>();
         builder.Services.AddSingleton<SpaceSyncApi>();
+        builder.Services.AddDataProtection();
         builder.Services.AddSingleton<SpacePurgeApi>();
         builder.Services.AddSingleton<SpaceReadSnapshots>();
         builder.Services.AddSingleton<SpaceWebSocketRelay>();
@@ -195,6 +197,7 @@ public static class AccountServiceHost
                 or "/api/sync/v2/catalog-retirements/compact"
                 or "/api/sync/v2/media-reference"
                 or "/api/sync/v2/people/confirm-new"
+                or "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification"
                 or "/api/sync/v2/descriptions"
                 or "/api/sync/v2/descriptions/batch"
                 or "/api/sync/v2/classification-results" or "/api/sync/v2/classification-results/read"

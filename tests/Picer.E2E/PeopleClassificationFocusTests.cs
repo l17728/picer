@@ -67,6 +67,16 @@ public sealed class PeopleClassificationFocusTests
                     Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
                     Assert.Empty(viewModel.DisplayedFaces);
                     Assert.Equal(2, Assert.Single(people.GetAll()).ConfirmedFaceCount);
+                    await viewModel.UndoFaceClassificationAsync();
+                    Assert.Equal(1, Assert.Single(people.GetAll()).ConfirmedFaceCount);
+                    Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
+                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
+                    await viewModel.IgnoreFacesAsync(viewModel.DisplayedFaces.ToArray());
+                    Assert.Empty(viewModel.DisplayedFaces);
+                    await viewModel.UndoFaceClassificationAsync();
+                    Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
+                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
+                    Assert.Equal(remaining.FaceId, viewModel.DisplayedFaces[0].FaceId);
                     completion.SetResult();
                 }
                 catch (Exception exception) { completion.SetException(exception); }

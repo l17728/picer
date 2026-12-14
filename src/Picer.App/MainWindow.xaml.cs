@@ -823,6 +823,13 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && MainTabs.SelectedIndex == 2
+            && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) _ = _mainVm.People.UndoFaceClassificationAsync();
+            return;
+        }
         if (e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)
         {
             e.Handled = true;
