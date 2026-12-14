@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using Picer.Core.Identity;
 
 namespace Picer.Core.Gateway;
 
@@ -91,6 +92,38 @@ public sealed partial class HttpIndexGateway
     public async Task<Stream> OpenMediaRangeAsync(long id, bool video, RemoteMediaInfo expected, long offset, int count, CancellationToken token = default)
     {
         if (!expected.SupportsStreaming || offset < 0 || count <= 0 || offset > expected.Length - count) throw new ArgumentOutOfRangeException(nameof(offset));
+        const int relayRangeSize = 128 * 1024;
+        if (UsesRelay && count > relayRangeSize && count <= RelayResponseFrames.MaximumResponseBytes - 4096)
+        {
+            // The relay carries each response in an encrypted WebSocket message.
+            // Keep wire ranges small while preserving the caller's block and identity.
+            var output = new MemoryStream(count);
+            try
+            {
+                output.SetLength(count);
+                for (var copied = 0; copied < count;)
+                {
+                    var partSize = Math.Min(relayRangeSize, count - copied);
+                    await using var part = await OpenMediaRangeCoreAsync(id, video, expected, offset + copied, partSize, token)
+                        .ConfigureAwait(false);
+                    await part.ReadExactlyAsync(output.GetBuffer().AsMemory(copied, partSize), token).ConfigureAwait(false);
+                    copied += partSize;
+                }
+                output.Position = 0;
+                return output;
+            }
+            catch
+            {
+                output.Dispose();
+                throw;
+            }
+        }
+        return await OpenMediaRangeCoreAsync(id, video, expected, offset, count, token).ConfigureAwait(false);
+    }
+
+    private async Task<Stream> OpenMediaRangeCoreAsync(long id, bool video, RemoteMediaInfo expected, long offset, int count,
+        CancellationToken token)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"api/gateway/v1/assets/{(video ? "videos" : "images")}/{id}");
         request.Headers.Range = new RangeHeaderValue(offset, offset + count - 1);
         request.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(expected.ETag));

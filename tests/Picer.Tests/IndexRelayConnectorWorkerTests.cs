@@ -188,6 +188,12 @@ public sealed class IndexRelayConnectorWorkerTests
                 }
                 var videoInfo = await secondGateway.GetMediaInfoAsync(video.Id, true, deadline.Token);
                 Assert.Equal("video/mp4", videoInfo.ContentType);
+                using (var range = await secondGateway.OpenMediaRangeAsync(video.Id, true, videoInfo, 77, 450 * 1024, deadline.Token))
+                using (var received = new MemoryStream())
+                {
+                    await range.CopyToAsync(received, deadline.Token);
+                    Assert.Equal(videoBytes.AsSpan(77, 450 * 1024).ToArray(), received.ToArray());
+                }
                 await using (var reader = new ParallelMediaReader(secondGateway, video.Id, true, videoInfo, 3))
                 {
                     using var downloaded = new MemoryStream();
