@@ -15,3 +15,10 @@
 ModelServer Release 路径为 G:/picer/artifacts/drive-migration-20261214/server/Picer.ModelServer/bin/Release/net8.0/Picer.ModelServer.dll，SHA-256 为 AB5014014FE8BACF7EC8B89E7336AF07B23DA645B71DA2385C8D30CA2D962724。两项 Release 构建均为 0 警告、0 错误。
 
 15 项定向测试通过。Python 和 PowerShell 脚本通过语法检查，worker 的仓库默认路径及环境变量覆盖通过独立验证。已更新 D:/VL-models 下的 ModelServer 和 IndexService 启动脚本，并保留原文件备份。未重启本机服务或部署生产服务。
+
+## 迁移后复验
+
+- 本地 main 已同步远端。迁移前的 Relay 文件与历史提交 c04708e 的内容相符，后续远端提交已扩展该实现。原工作区快照保留在 Git stash，原提交保留在 backup/drive-migration-local-main-20261214 分支。
+- 本机 ModelServer 的 8091 健康检查通过。IndexService 原证书无法在当前 Windows 用户上下文解密，经授权备份并轮换证书后，8445 健康检查通过，返回 schema 94。旧证书及端点配置备份在 G:/PicerData/service-data/certificate-backup-20261214-143120。使用旧 SPKI 固定值的本机客户端需重新确认。
+- 生产分类经只读统计确认恢复。启动 MediaAgent 前，原任务有 699 项成功、3 项已分析未分类、1 项失败、7,900 项待处理，已用 1,203/10,000 次调用。启动后于 2026-12-14 14:32:40（北京时间）复查，701 项成功、3 项已分析未分类、1 项失败、7,897 项待处理、1 项已领取，已用 1,206/10,000 次调用。原任务仍在运行。
+- Relay 与媒体传输专项 37 项、桌面视频专项 17 项、固定版本 FFmpeg 的真实流解码与跳读专项 1 项通过。真实来源设备经 Relay 在正式 GUI 中双击打开原图、播放视频及生产 Relay 验收仍待完成。整库分类完结统计及人工抽检仍待完成。
