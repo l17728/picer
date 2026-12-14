@@ -22,7 +22,8 @@ var publicOrigin = Environment.GetEnvironmentVariable("PICER_INDEX_PUBLIC_ORIGIN
 if (!string.IsNullOrWhiteSpace(publicOrigin))
 {
     var accountInstance = AccountServiceHost.Build(dataRoot, publicOrigin, port, System.Net.IPAddress.Any,
-        allowRegistration: Environment.GetEnvironmentVariable("PICER_INDEX_ALLOW_REGISTRATION") != "0");
+        allowRegistration: Environment.GetEnvironmentVariable("PICER_INDEX_ALLOW_REGISTRATION") != "0",
+        enableRelayData: Environment.GetEnvironmentVariable("PICER_INDEX_ENABLE_RELAY_DATA") == "1");
     try { await accountInstance.App.RunAsync(); }
     finally { await accountInstance.App.DisposeAsync(); accountInstance.Certificate.Dispose(); }
     return;

@@ -298,6 +298,24 @@ public partial class MainWindow : Window
         new Views.BackendSettingsWindow { Owner = this }.ShowDialog();
     }
 
+    private void BrowseRelayIndex_Click(object sender, RoutedEventArgs e)
+    {
+        if (!File.Exists(AppPaths.AccountCredentialPath))
+        {
+            MessageBox.Show(this, "请先登录照片空间并完成设备授权。", "设备索引");
+            return;
+        }
+        try
+        {
+            using var account = new WindowsDeviceCredentialStore(AppPaths.AccountCredentialPath).OpenClient();
+            new Views.RelayIndexBrowserWindow(account) { Owner = this }.ShowDialog();
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(this, $"无法打开设备索引：{exception.GetType().Name}", "设备索引");
+        }
+    }
+
     private async void BootstrapService_Click(object sender, RoutedEventArgs e)
     {
         var backup = AppPaths.AgentCredentialPath + ".bootstrap-backup";
