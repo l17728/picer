@@ -1,0 +1,86 @@
+using System.IO;
+using System.Windows.Threading;
+using Picer.App.ViewModels;
+using Picer.Core.Data;
+using Picer.Core.Models;
+using Picer.Core.People;
+using Picer.Core.Vision;
+
+namespace Picer.E2E;
+
+public sealed class PeopleClassificationFocusTests
+{
+    [Fact]
+    public async Task ConfirmingFaces_PreservesTheSelectedSuggestionGroup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "picer-focus-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    using var database = new PicerDatabase(Path.Combine(root, "index.db"));
+                    var repository = new VisionAnalysisRepository(database);
+                    var people = new PeopleService(database);
+                    var person = people.Create("Fixture");
+                    var source = database.AddSource(root);
+                    for (var id = 1; id <= 3; id++)
+                    {
+                        var image = database.UpsertImage(new ImageRecord
+                        {
+                            SourceId = source.Id, Path = Path.Combine(root, $"{id}.jpg"),
+                            FileSize = id, ModifiedUtc = DateTime.UtcNow, Sha256 = new string((char)('a' + id), 64),
+                            Width = 100, Height = 100
+                        });
+                        using var insert = database.Command("""
+                            INSERT INTO detected_faces(id,image_id,model_version,ordinal,box_x,box_y,box_width,box_height,confidence,embedding,created_utc)
+                            VALUES($id,$image,'insightface-arcface',0,0,0,1,1,1,$embedding,$now)
+                            """);
+                        insert.Parameters.AddWithValue("$id", id);
+                        insert.Parameters.AddWithValue("$image", image.Id);
+                        insert.Parameters.AddWithValue("$embedding", BitConverter.GetBytes(1f));
+                        insert.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+                        insert.ExecuteNonQuery();
+                        if (id < 3) Assert.True(people.SuggestFace(id, person.Id, .99));
+                    }
+                    using var viewModel = new PeopleViewModel(database, people, repository, null,
+                        new FaceThumbnailService(Path.Combine(root, "thumbs")),
+                        new FaceSuggestionEngine(repository, people), new UnknownFaceClusterer(repository), null);
+                    await viewModel.RefreshPageCommand.ExecuteAsync(null);
+                    var group = Assert.Single(viewModel.SuggestedPersonGroups);
+                    viewModel.SelectedSuggestedPersonGroup = group;
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    while (viewModel.DisplayedFaces.Count != 2) await Task.Delay(20, timeout.Token);
+                    var remaining = viewModel.DisplayedFaces[1];
+                    await viewModel.ConfirmAutomaticSuggestionAsync(viewModel.DisplayedFaces[0]);
+                    Assert.Same(group, viewModel.SelectedSuggestedPersonGroup);
+                    Assert.Same(remaining, Assert.Single(viewModel.DisplayedFaces));
+                    await viewModel.ConfirmSuggestedPersonGroupCommand.ExecuteAsync(null);
+                    Assert.Same(group, viewModel.SelectedSuggestedPersonGroup);
+                    Assert.Empty(viewModel.DisplayedFaces);
+                    await viewModel.RefreshPageCommand.ExecuteAsync(null);
+                    Assert.Equal(DisplayedFaceCollectionKind.SuggestedGroup, viewModel.DisplayedCollectionKind);
+                    Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
+                    Assert.Empty(viewModel.DisplayedFaces);
+                    Assert.Equal(2, Assert.Single(people.GetAll()).ConfirmedFaceCount);
+                    completion.SetResult();
+                }
+                catch (Exception exception) { completion.SetException(exception); }
+                finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+            }));
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        try { await completion.Task.WaitAsync(TimeSpan.FromSeconds(45)); }
+        finally
+        {
+            thread.Join(TimeSpan.FromSeconds(3));
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+}

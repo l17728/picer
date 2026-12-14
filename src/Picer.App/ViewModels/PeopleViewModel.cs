@@ -214,6 +214,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         CandidateClusters.Clear();
         SuggestedPersonGroups.Clear();
         TrainingHistoryOptions.Clear();
+        DisplayedCollectionKind = DisplayedFaceCollectionKind.None;
         UnassignedSummary = $"正在切换到 {GetFaceModelDisplayName(modelVersion)}…";
         FacePartitionSummary = "正在加载新的模型空间…";
         DisplayedFacesTitle = "正在加载模型空间";
@@ -817,15 +818,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private async Task RefreshAsync(bool loadFaces = true)
     {
         _pageLoadCancellation?.Cancel();
-        _personLoadCancellation?.Cancel();
-        _clusterLoadCancellation?.Cancel();
-        _collectionLoadCancellation?.Cancel();
         var cancellation = _pageLoadCancellation = new CancellationTokenSource();
-        var selectedPersonId = SelectedPerson?.Id;
-        var selectedClusterId = SelectedCandidateCluster?.Record.Id;
-        var selectedSuggestedPersonId = SelectedSuggestedPersonGroup?.Record.PersonId;
-        var restoreIgnored = DisplayedFacesTitle.StartsWith("不分类", StringComparison.Ordinal);
-        var restoreUnassigned = DisplayedFacesTitle.StartsWith("待分类", StringComparison.Ordinal);
         var modelVersion = SelectedFaceModelVersion;
         var snapshot = _services.ServiceMode
             ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(loadFaces ? "pending" : "summary",
@@ -846,15 +839,35 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         cancellation.Token.ThrowIfCancellationRequested();
         AppLogger.Info($"People refresh snapshot: model={modelVersion}; faces={snapshot.Faces.Count}; candidates={snapshot.Clusters.Count}; suggestedGroups={snapshot.SuggestedGroups.Count}; partition={snapshot.Partition.Total}/{snapshot.Partition.Ignored}/{snapshot.Partition.Named}/{snapshot.Partition.Suggested}/{snapshot.Partition.Candidate}/{snapshot.Partition.Unassigned}");
 
+        var displayedKind = DisplayedCollectionKind;
+        var selectedPersonId = SelectedPerson?.Id;
+        var selectedCluster = SelectedCandidateCluster;
+        var selectedSuggestedGroup = SelectedSuggestedPersonGroup;
+        var snapshotCluster = snapshot.Clusters.FirstOrDefault(value => value.Id == selectedCluster?.Record.Id);
+        var snapshotGroup = snapshot.SuggestedGroups.FirstOrDefault(value => value.PersonId == selectedSuggestedGroup?.Record.PersonId);
+        var keepCluster = loadFaces && displayedKind == DisplayedFaceCollectionKind.CandidateCluster
+            && selectedCluster is not null && SameFaces(selectedCluster.Faces, snapshotCluster?.Faces);
+        var keepGroup = loadFaces && displayedKind == DisplayedFaceCollectionKind.SuggestedGroup
+            && selectedSuggestedGroup is not null
+            && (snapshotGroup is null || snapshotGroup.PersonName == selectedSuggestedGroup.Record.PersonName)
+            && SameFaces(selectedSuggestedGroup.Faces, snapshotGroup?.Faces);
+
         SelectedPerson = null;
-        SelectedCandidateCluster = null;
+        if (!keepCluster) SelectedCandidateCluster = null;
+        if (!keepGroup) SelectedSuggestedPersonGroup = null;
         SelectedFace = null;
-        SelectedClusterFace = null;
-        SelectedDisplayedFace = null;
-        DisplayedFaces.Clear();
-        AssignedFaces.Clear();
-        PersonVideoFaces.Clear();
-        SelectedClusterFaces.Clear();
+        if (!keepCluster && !keepGroup)
+        {
+            _personLoadCancellation?.Cancel();
+            _clusterLoadCancellation?.Cancel();
+            _collectionLoadCancellation?.Cancel();
+            SelectedClusterFace = null;
+            SelectedDisplayedFace = null;
+            DisplayedFaces.Clear();
+            AssignedFaces.Clear();
+            PersonVideoFaces.Clear();
+            SelectedClusterFaces.Clear();
+        }
         var people = snapshot.People;
         People.Clear();
         foreach (var person in people) People.Add(person);
@@ -868,9 +881,15 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     _ = LoadFaceThumbnailAsync(item);
                 }, cancellation.Token);
         }
-        CandidateClusters.Clear();
+        if (keepCluster)
+        {
+            foreach (var item in CandidateClusters.Where(item => item != selectedCluster).ToArray())
+                CandidateClusters.Remove(item);
+        }
+        else CandidateClusters.Clear();
         foreach (var cluster in snapshot.Clusters)
         {
+            if (keepCluster && cluster.Id == selectedCluster!.Record.Id) continue;
             var item = new CandidateClusterViewModel(cluster)
             {
                 RepresentativeThumbnailPath = cluster.Faces.FirstOrDefault() is { } representative
@@ -880,8 +899,17 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             CandidateClusters.Add(item);
             _ = LoadClusterThumbnailAsync(item);
         }
-        SuggestedPersonGroups.Clear();
-        foreach (var group in snapshot.SuggestedGroups) SuggestedPersonGroups.Add(new SuggestedPersonGroupViewModel(group));
+        if (keepGroup)
+        {
+            foreach (var item in SuggestedPersonGroups.Where(item => item != selectedSuggestedGroup).ToArray())
+                SuggestedPersonGroups.Remove(item);
+        }
+        else SuggestedPersonGroups.Clear();
+        foreach (var group in snapshot.SuggestedGroups)
+        {
+            if (keepGroup && group.PersonId == selectedSuggestedGroup!.Record.PersonId) continue;
+            SuggestedPersonGroups.Add(new SuggestedPersonGroupViewModel(group));
+        }
         UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
         FacePartitionSummary = $"人脸分区 · 总 {snapshot.Partition.Total} = 不分类 {snapshot.Partition.Ignored} + 已命名 {snapshot.Partition.Named} + 待确认 {snapshot.Partition.Suggested} + 待命名 {snapshot.Partition.Candidate} + 待分类 {snapshot.Partition.Unassigned}";
         if (!snapshot.Partition.IsConserved)
@@ -891,14 +919,31 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             $"已分析 {summary.CompletedImages}/{summary.TotalImages} 张照片，发现 {summary.FaceCount} 张人脸，失败 {summary.FailedImages} 张";
         ProgressValue = summary.TotalImages == 0 ? 0 : summary.CompletedImages * 100d / summary.TotalImages;
         var restoredPerson = selectedPersonId is long personId ? People.FirstOrDefault(value => value.Id == personId) : null;
-        var restoredCluster = selectedClusterId is long clusterId ? CandidateClusters.FirstOrDefault(value => value.Record.Id == clusterId) : null;
-        var restoredSuggestedGroup = selectedSuggestedPersonId is long suggestedPersonId
-            ? SuggestedPersonGroups.FirstOrDefault(value => value.Record.PersonId == suggestedPersonId) : null;
+        var restoredCluster = selectedCluster is null ? null
+            : CandidateClusters.FirstOrDefault(value => value.Record.Id == selectedCluster.Record.Id);
+        var restoredSuggestedGroup = selectedSuggestedGroup is null ? null
+            : SuggestedPersonGroups.FirstOrDefault(value => value.Record.PersonId == selectedSuggestedGroup.Record.PersonId);
+        if (loadFaces && displayedKind == DisplayedFaceCollectionKind.CandidateCluster
+            && selectedCluster is not null && restoredCluster is null)
+        {
+            restoredCluster = new CandidateClusterViewModel(selectedCluster.Record with { Faces = [] });
+            CandidateClusters.Add(restoredCluster);
+        }
+        if (loadFaces && displayedKind == DisplayedFaceCollectionKind.SuggestedGroup
+            && selectedSuggestedGroup is not null && restoredSuggestedGroup is null)
+        {
+            restoredSuggestedGroup = new SuggestedPersonGroupViewModel(selectedSuggestedGroup.Record with { Faces = [] });
+            SuggestedPersonGroups.Add(restoredSuggestedGroup);
+        }
         if (restoredPerson is not null) SelectedPerson = restoredPerson;
         else if (restoredSuggestedGroup is not null) SelectedSuggestedPersonGroup = restoredSuggestedGroup;
         else if (restoredCluster is not null) SelectedCandidateCluster = restoredCluster;
-        else if (restoreIgnored) await ShowIgnoredFacesAsync();
-        else if (loadFaces && (restoreUnassigned || DisplayedFaces.Count == 0)) await ShowUnassignedFacesAsync();
+        else if (displayedKind == DisplayedFaceCollectionKind.Ignored) await ShowIgnoredFacesAsync();
+        else if (loadFaces && displayedKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned)
+            await ShowUnassignedFacesAsync();
+
+        static bool SameFaces(IReadOnlyList<UnassignedFaceRecord> current, IReadOnlyList<UnassignedFaceRecord>? incoming)
+            => current.SequenceEqual(incoming ?? []);
     }
 
     [RelayCommand]
@@ -1778,8 +1823,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             await UiWork.RunDatabaseAsync(() => _peopleService.ConfirmFace(faceId, personId));
             await PublishConfirmedFacesAsync([faceId]);
+            RemoveFacesFromCurrentView([faceId]);
             _ = RefreshPendingSummaryAsync();
-            await RefreshAsync();
             StatusText = $"已将所选人脸确认为“{personName}”";
         }
         catch (Exception exception)
@@ -2006,16 +2051,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
 
         _ = RefreshPendingSummaryAsync();
-        try
-        {
-            await RefreshAsync();
-            StatusText = "已确认该人脸，后续自动归类会将其作为人物参照";
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"确认已写入本地索引；界面刷新失败：{exception.Message}";
-            AppLogger.Error($"刷新已确认人脸失败：{face.FaceId}", exception);
-        }
+        StatusText = "已确认该人脸，后续自动归类会将其作为人物参照";
     }
 
     private async Task PublishConfirmedFacesAsync(IReadOnlyCollection<long> faceIds)
@@ -2251,12 +2287,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     {
         var faceIds = cluster.Faces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
-        if (SelectedCandidateCluster?.Record.Id == cluster.Record.Id)
-        {
-            RemoveFacesFromCurrentView(faceIds);
-            SelectedCandidateCluster = null;
-        }
-        CandidateClusters.Remove(cluster);
+        RemoveFacesFromCurrentView(faceIds);
         StatusText = $"候选人物已从界面移除，正在后台标记 {faceIds.Length} 张人脸为不分类…";
         try
         {
@@ -2448,13 +2479,13 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
         var person = CandidateTargetPerson;
         var faceIds = SelectedCandidateCluster.Faces.Select(face => face.FaceId).Distinct().ToArray();
+        if (faceIds.Length == 0) return;
         try
         {
             await UiWork.RunDatabaseAsync(() => _peopleService.MoveFaces(faceIds, person.Id));
             await PublishConfirmedFacesAsync(faceIds);
+            RemoveFacesFromCurrentView(faceIds);
             _ = RefreshPendingSummaryAsync();
-            await RefreshAsync();
-            SelectedPerson = People.FirstOrDefault(value => value.Id == person.Id);
             StatusText = $"已将候选组中的 {faceIds.Length} 张人脸归入“{person.DisplayName}”";
         }
         catch (Exception exception)
@@ -2514,15 +2545,13 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     {
         if (SelectedSuggestedPersonGroup is not { } group) { StatusText = "请先选择一个待确认推荐组"; return; }
         var faceIds = group.Faces.Select(face => face.FaceId).Distinct().ToArray();
+        if (faceIds.Length == 0) return;
         StatusText = $"正在确认推荐组“{group.Record.PersonName}”的 {faceIds.Length} 张人脸…";
         await UiWork.RunDatabaseAsync("People.ConfirmSuggestedGroup",
             () => _peopleService.MoveFaces(faceIds, group.Record.PersonId));
         _services.QueueImmediateRemoteSync("推荐人物组人工确认");
-        _ = RefreshPendingSummaryAsync();
         RemoveFacesFromCurrentView(faceIds);
-        SuggestedPersonGroups.Remove(group);
         _ = RefreshPendingSummaryAsync();
-        SelectedSuggestedPersonGroup = null;
         StatusText = $"已整组确认为“{group.Record.PersonName}”：{faceIds.Length} 张人脸";
     }
 
@@ -2777,10 +2806,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     private void RefreshDisplayedFaces()
     {
-        if (SelectedPerson is not null) OnSelectedPersonChanged(SelectedPerson);
-        else if (SelectedCandidateCluster is not null) OnSelectedCandidateClusterChanged(SelectedCandidateCluster);
-        else if (DisplayedFacesTitle.StartsWith("不分类", StringComparison.Ordinal)) _ = ShowIgnoredFacesAsync();
-        else ShowUnassignedFacesAsync().Forget();
+        RefreshAsync().Forget();
     }
 
     private void RemoveFacesFromCurrentView(IReadOnlyCollection<long> faceIds)
@@ -2795,6 +2821,31 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             Interlocked.Increment(ref _pendingSummaryGeneration);
         }
         var ids = faceIds.ToHashSet();
+        foreach (var stack in DisplayedFaces.Where(item => item.IsBurstStack
+                     && item.BurstOperationFaces.Any(member => ids.Contains(member.FaceId))).ToArray())
+        {
+            var remaining = stack.BurstOperationFaces.Where(member => !ids.Contains(member.FaceId)).ToArray();
+            if (remaining.Length == 0) continue;
+            var index = DisplayedFaces.IndexOf(stack);
+            foreach (var member in stack.BurstOperationFaces.Skip(1)) DisplayedFaces.Remove(member);
+            stack.IsBurstExpanded = false;
+            if (remaining.Select(member => member.Record.ImageId).Distinct().Count() > 1)
+            {
+                remaining[0].ConfigureBurst(remaining, ToggleFaceBurst);
+                DisplayedFaces[index] = remaining[0];
+                QueueDisplayedFaceThumbnail(remaining[0]);
+            }
+            else
+            {
+                DisplayedFaces.RemoveAt(index);
+                foreach (var item in remaining.Reverse())
+                {
+                    item.ConfigureBurst([item], ToggleFaceBurst);
+                    DisplayedFaces.Insert(index, item);
+                    QueueDisplayedFaceThumbnail(item);
+                }
+            }
+        }
         foreach (var item in DisplayedFaces.Where(item => ids.Contains(item.FaceId)).ToArray()) DisplayedFaces.Remove(item);
         foreach (var item in AssignedFaces.Where(item => ids.Contains(item.FaceId)).ToArray()) AssignedFaces.Remove(item);
         foreach (var item in SelectedClusterFaces.Where(item => ids.Contains(item.FaceId)).ToArray()) SelectedClusterFaces.Remove(item);
@@ -2802,18 +2853,14 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         foreach (var cluster in CandidateClusters.ToArray())
         {
             cluster.RemoveFaces(ids);
-            if (cluster.FaceCount >= 2) continue;
+            if (cluster.FaceCount >= 2 || ReferenceEquals(SelectedCandidateCluster, cluster)) continue;
             CandidateClusters.Remove(cluster);
-            if (SelectedCandidateCluster?.Record.Id == cluster.Record.Id) SelectedCandidateCluster = null;
         }
         foreach (var group in SuggestedPersonGroups.ToArray())
         {
             group.RemoveFaces(ids);
-            if (group.FaceCount > 0) continue;
+            if (group.FaceCount > 0 || ReferenceEquals(SelectedSuggestedPersonGroup, group)) continue;
             SuggestedPersonGroups.Remove(group);
-        _ = RefreshPendingSummaryAsync();
-            if (SelectedSuggestedPersonGroup?.Record.PersonId == group.Record.PersonId)
-                SelectedSuggestedPersonGroup = null;
         }
         if (SelectedDisplayedFace is not null && ids.Contains(SelectedDisplayedFace.FaceId)) SelectedDisplayedFace = null;
         DisplayedFacesTitle = DisplayedCollectionKind switch
