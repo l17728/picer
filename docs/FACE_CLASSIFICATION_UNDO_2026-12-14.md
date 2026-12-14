@@ -7,6 +7,7 @@
 ## 验证和部署
 
 - 源码提交 `cf55a42e3f1c0892c12bcd7b5260b0e0a5cacb9e`，已推送 `origin/main`。索引和账号服务专项 15 项、WPF 定向回归 2 项通过。
+- 用隔离索引构造一组 180 张高相似人脸，整组移入「不分类」后撤销，原组恢复 180 张。
 - Windows x64 自包含 Release 1.6.5 为 `G:\picer\artifacts\face-undo-20261214\gui\Picer.App.exe`，SHA-256 `F33D9726EAA6C7FA3A499F98EC2B2F22008BCE3D943F576F37AE58053D4CE385`。同目录 DLL 的 SHA-256 为 `BACEB6B68618CA9FB42A32793C586AE3C4DB68B577E460DD2C348067527C8993`。
 - Linux x64 Release 路径为 `G:\picer\artifacts\face-undo-20261214\server-deploy\20261214T111636163Z\publish\Picer.IndexService`，SHA-256 `52EC34F76849756145DAA1C27ED64CF3ED94FB3B77555D62352DD83D68439A1B`。生产部署 `20261214T111636163Z` 已通过健康和版本验证，五库备份在 `/opt/picer-index.backup-20261214T111636163Z`。
 - 生产探针使用无效的索引版本验证两个路由均返回 HTTP 409。部署后原分类任务仍在运行，复查成功 973、失败 5、待处理 7,623、运行中 2、调用 1,690／10,000。
