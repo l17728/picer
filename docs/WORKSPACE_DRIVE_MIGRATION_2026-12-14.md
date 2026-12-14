@@ -28,3 +28,21 @@ ModelServer Release 路径为 G:/picer/artifacts/drive-migration-20261214/server
 修正两个 bootstrap 中的数据目录为 G:/PicerData/app-data，修复 G 盘主入口和开始菜单快捷方式。原配置和快捷方式备份在 G:/picer/artifacts/app-restore-20261214-backup。使用 838fcc9 自包含 GUI 构建打开原有生产照片空间，确认主窗口响应并且搜索框可用。通过同一已授权设备凭据和已保存的 TLS 固定值，只读读取目录，返回 8,603 张照片和 529 个视频；验证照片缩略图、原图字节及视频非零偏移范围的 4 KiB 读取。GUI 保持运行。
 
 官方离线发布流程已通过源运行时资产检查并完成 GUI publish，但停止在 VC++ Build Tools 检测。此次生产访问走现有账号空间 HTTPS 网关。
+
+## v1.6.5 本机离线恢复包
+
+从提交 819bb7e 以 Release / Windows x64 自包含配置构建。使用已缓存且 Microsoft Authenticode 签名有效的 VC143 发布运行库，通过固定版本运行时、原生 DLL 和许可证校验。产物根目录为 G:/picer/artifacts/drive-migration-offline-v1.6.5-20261214。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| gui/Picer.App.exe | 37f366fef3e36615394427fa132bc23610807527859d34326894141bcefd67f5 |
+| gui/media-agent/Picer.MediaAgent.exe | b7a2df98cfdf7d319a3c06ce6a62b4073cbc0840495f520d76ec658d1c56dad8 |
+| index/Picer.IndexService.exe | 5f9fb3a6fae55c159d188b09d25372dc54f1453ab114238ad9472aa5e37801b8 |
+| installers/Picer-v1.6.5-win-x64-setup.exe | a12c07b129bf74b76b7edcc8d488e460e3a493e8bdb13927b57a830d4d1383b6 |
+| installers/Picer.MediaAgent-v1.6.5-win-x64-setup.exe | 274ad4d3bc35c266f49881cd4667710321c4d4869020f4221a4d72ef62fe3aaf |
+
+GUI 离线目录加载包内 coreclr.dll、显示中文本地模式窗口并正常退出。IndexService 候选包在独立数据目录和端口启动健康检查，通过后正常关闭，返回版本 1.6.5.0 和 schema 94。未加版本参数的预检包首次启动超过原冒烟测试 45 秒期限，后续复验通过；交付候选为显式构建的 1.6.5 包。
+
+现用生产 GUI 的远程镜像冷启动同步已完成，原程序继续运行。已恢复 MediaAgent 的当前用户开机启动入口并核对目标路径。安装器是本机恢复候选，未替换运行中的组件，也未创建发行标签。
+
+两份安装器通过隔离安装、重复升级、卸载和用户文件保留验证。内置 FFmpeg/FFprobe 均通过合成视频生成与尺寸检查，安装后的 GUI 通过自包含启动检查。验收结果位于产物根目录的 installer-validation/b187350786754771af1600978c85fc6a/result.json。
