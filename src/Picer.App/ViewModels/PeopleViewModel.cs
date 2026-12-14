@@ -2547,9 +2547,25 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var faceIds = group.Faces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
         StatusText = $"正在确认推荐组“{group.Record.PersonName}”的 {faceIds.Length} 张人脸…";
-        await UiWork.RunDatabaseAsync("People.ConfirmSuggestedGroup",
-            () => _peopleService.MoveFaces(faceIds, group.Record.PersonId));
-        _services.QueueImmediateRemoteSync("推荐人物组人工确认");
+        try
+        {
+            await UiWork.RunDatabaseAsync("People.ConfirmSuggestedGroup",
+                () => _peopleService.MoveFaces(faceIds, group.Record.PersonId));
+        }
+        catch (Exception exception)
+        {
+            StatusText = $"整组确认失败：{exception.Message}";
+            return;
+        }
+        try
+        {
+            await PublishConfirmedFacesAsync(faceIds);
+        }
+        catch (Exception exception)
+        {
+            StatusText = $"本机已记录整组确认，服务端索引尚未确认：{exception.Message}";
+            return;
+        }
         RemoveFacesFromCurrentView(faceIds);
         _ = RefreshPendingSummaryAsync();
         StatusText = $"已整组确认为“{group.Record.PersonName}”：{faceIds.Length} 张人脸";
