@@ -54,3 +54,11 @@ GUI 离线目录加载包内 coreclr.dll、显示中文本地模式窗口并正�
 当前登录启动目录含 MediaAgent 和模型控制台入口，未执行 Windows 注销或重启。模型控制台报告视觉、转录、中文语音和 ModelServer 就绪，英文语音服务处于停止状态。Indexer 和 ModelServer 的本机健康检查通过。
 
 生产分类原作业于北京时间 2026-12-14 15:39:28 仍在处理，已成功 763 项、待处理 7,833 项、已领取 1 项、已分析未分类 3 项、失败 3 项，已用 1,318/10,000 次调用。失败归类为两项空结果待人工复核和一项建议校验失败；本次未重新入队。
+
+## 本机模型推理复验
+
+修复英文 Piper 启动器仍引用 D:/en-words 的问题，改指 G:/en-words/server/tools/piper_en_server.py，原文件备份为 D:/VL-models/start-english-tts.ps1.before-drive-migration-20261214。英文语音服务通过模型控制台启动并生成 22.05 kHz WAV。
+
+本机 ModelServer 原进程仍使用迁移前的 YuNet 检测器路径，合成图请求返回 yunet_detector_not_configured。经模型控制台仅重启 ModelServer，确认新进程健康并通过 InsightFace 模式的无脸合成图检测。此次未训练模型或使用私有照片。
+
+合成红蓝图视觉识别、英文 WAV 转录和中文 WAV 转录均通过。中文语音服务直连和经控制台代理均成功返回 16 kHz WAV，但多次回归调用在约 6 秒时出现 HTTP 500，与当前单次合成进程的 6 秒超时相符。本次保留原超时设置。临时探针与合成数据位于 G:/picer/artifacts/local-model-regression-20261214。
