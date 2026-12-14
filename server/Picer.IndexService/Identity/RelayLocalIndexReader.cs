@@ -77,6 +77,20 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
         token.ThrowIfCancellationRequested();
         using var db = handlers.OpenSpaceConnection();
         var reader = handlers.ForReadConnection(db);
+        if (RelayIndexQuery.TryVideoThumbnail(query.Path, out var videoId))
+        {
+            if (!peer.Scope.Split(' ').Contains("thumb.read", StringComparer.Ordinal))
+                return RelayPhotoResponse.Status(HttpStatusCode.Forbidden);
+            try
+            {
+                await using var videoThumbnail = await reader.OpenVideoThumbnailAsync(videoId, null, token);
+                return await RelayPhotoResponse.ReadAsync(videoThumbnail, token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            { return RelayPhotoResponse.Status(HttpStatusCode.ServiceUnavailable); }
+            catch (Exception error) when (error is IOException or WebSocketException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+            { return RelayPhotoResponse.Status(HttpStatusCode.ServiceUnavailable); }
+        }
         if (RelayIndexQuery.TryPhoto(query.Path, out var id, out var preview))
         {
             if (!peer.Scope.Split(' ').Contains(preview ? "media.read" : "thumb.read", StringComparer.Ordinal))

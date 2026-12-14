@@ -9,7 +9,7 @@ public sealed record RelayIndexQuery(string Method, string Path, JsonElement? Bo
     {
         "GET" => path is "health" or "api/gateway/v1/sources" or "api/gateway/v1/directories"
             or "api/gateway/v1/albums" or "api/gateway/v1/tags" or "api/gateway/v1/browser-metadata"
-            || TryPhoto(path, out _, out _) || TryAsset(path, out _, out _) || TryRecord(path, out _, out _),
+            || TryPhoto(path, out _, out _) || TryVideoThumbnail(path, out _) || TryAsset(path, out _, out _) || TryRecord(path, out _, out _),
         "POST" => path is "api/gateway/v1/search" or "api/gateway/v1/video-search" or LeasePath,
         "HEAD" => TryAsset(path, out _, out _),
         _ => false
@@ -21,6 +21,15 @@ public sealed record RelayIndexQuery(string Method, string Path, JsonElement? Bo
 
     public static bool TryRecord(string path, out long id, out bool video) =>
         TryMediaId(path, "api/gateway/v1/images/", "api/gateway/v1/videos/", out id, out video);
+
+    public static bool TryVideoThumbnail(string path, out long id)
+    {
+        const string prefix = "api/gateway/v1/video-thumbs/";
+        id = 0;
+        return path.StartsWith(prefix, StringComparison.Ordinal) &&
+            long.TryParse(path.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out id) && id > 0;
+    }
 
     private static bool TryMediaId(string path, string images, string videos, out long id, out bool video)
     {

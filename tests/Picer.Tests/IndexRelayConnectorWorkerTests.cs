@@ -172,10 +172,20 @@ public sealed class IndexRelayConnectorWorkerTests
                 var videoPath = Path.Combine(root, "blocks.mp4");
                 var videoBytes = RandomNumberGenerator.GetBytes(2 * MediaWire.BlockSize + 257);
                 await File.WriteAllBytesAsync(videoPath, videoBytes, deadline.Token);
-                var video = new VideoRepository(db).Upsert(source.Id, videoPath);
+                var videos = new VideoRepository(db);
+                var video = videos.Upsert(source.Id, videoPath);
                 Assert.Equal(videoPath, (await gateway.GetVideoAsync(video.Id, deadline.Token))?.Path);
                 Assert.Equal(video.Id, Assert.Single((await gateway.ListVideosAsync(source.Id, cancellationToken: deadline.Token)).Items).Id);
                 Assert.Empty((await gateway.ListVideosAsync(long.MaxValue, cancellationToken: deadline.Token)).Items);
+                Assert.Null(await gateway.OpenVideoThumbnailAsync(video.Id, cancellationToken: deadline.Token));
+                videos.SaveKeyframes(video.Id, [new VideoKeyframe(0, photoPath)]);
+                using (var videoThumbnail = await gateway.OpenVideoThumbnailAsync(video.Id, cancellationToken: deadline.Token))
+                using (var thumbnailBytes = new MemoryStream())
+                {
+                    Assert.NotNull(videoThumbnail);
+                    await videoThumbnail.CopyToAsync(thumbnailBytes, deadline.Token);
+                    Assert.Equal(original, thumbnailBytes.ToArray());
+                }
                 var videoInfo = await secondGateway.GetMediaInfoAsync(video.Id, true, deadline.Token);
                 Assert.Equal("video/mp4", videoInfo.ContentType);
                 await using (var reader = new ParallelMediaReader(secondGateway, video.Id, true, videoInfo, 3))

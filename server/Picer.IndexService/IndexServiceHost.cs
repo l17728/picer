@@ -75,8 +75,9 @@ public sealed class IndexApiHandlers(PicerDatabase db, ThumbnailService thumbnai
             : GatewayBrowseQueries.Directories(db, token), token);
     internal PicerDatabase OpenSpaceConnection() => db.OpenIndependentConnection();
     internal IndexApiHandlers ForReadConnection(PicerDatabase reader) => new(reader, thumbnails, new VideoRepository(reader))
-        { AgentPhotoPreview = AgentPhotoPreview };
+        { AgentPhotoPreview = AgentPhotoPreview, AgentVideoThumbnail = AgentVideoThumbnail };
     internal Func<ImageRecord, string?, int, CancellationToken, Task<byte[]>>? AgentPhotoPreview { get; set; }
+    internal Func<string, string?, CancellationToken, Task<byte[]>>? AgentVideoThumbnail { get; set; }
     internal IRangeMediaGateway? LocalMediaGateway { get; private set; }
     internal void SetLocalMediaGateway(IRangeMediaGateway gateway) => LocalMediaGateway = gateway;
     internal void DisposeDatabase() => db.Dispose();
@@ -203,6 +204,22 @@ public sealed class IndexApiHandlers(PicerDatabase db, ThumbnailService thumbnai
         using var command = db.Command("SELECT path FROM video_keyframes WHERE video_id=$video ORDER BY timestamp_seconds,id LIMIT 1");
         command.Parameters.AddWithValue("$video", new VideoContentRepository(db).GetContentId(id));
         return command.ExecuteScalar() as string;
+    }
+
+    internal async Task<Stream?> OpenVideoThumbnailAsync(long id, string? agentId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var path = GetFirstVideoKeyframePath(id);
+        if (string.IsNullOrWhiteSpace(path)) return null;
+
+        if (File.Exists(path))
+        {
+            try { return File.OpenRead(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+
+        var preview = AgentVideoThumbnail ?? throw new InvalidOperationException("video_thumbnail_unavailable");
+        return new MemoryStream(await preview(path, agentId, token), writable: false);
     }
 
     public string? GetVideoKeyframePath(long id)
@@ -735,6 +752,9 @@ public static class IndexServiceHost
                 ? thumbnails.GetAgentThumbnailAsync(image.Id, key, Fetch, token)
                 : Fetch(token), ct);
         };
+        handlers.AgentVideoThumbnail = (path, agentId, ct) =>
+            mediaPreviews.GetAsync($"video:{agentId}:{path}", token =>
+                MediaAssetResults.PreviewAsync(agents, agentId, IndexApiHandlers.NormalizeAgentPath(path), 256, token), ct);
         var app = builder.Build();
         if (!isolatedSpace)
         {
@@ -1090,37 +1110,26 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
         });
         app.MapGet("/api/gateway/v1/video-thumbs/{id:long}", async (long id, string? agentId, HttpContext context, CancellationToken cancellationToken) =>
         {
-            var path = handlers.GetFirstVideoKeyframePath(id);
-            Stream? stream = null;
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            try
             {
-                try { stream = File.OpenRead(path); }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+                var stream = await handlers.OpenVideoThumbnailAsync(id, agentId, cancellationToken);
+                return stream is null ? Results.NotFound() : Results.Stream(stream, "image/jpeg");
             }
-            if (stream is null && !string.IsNullOrWhiteSpace(path))
+            catch (MediaChannelBusyException)
             {
-                try
-                {
-                    var bytes = await mediaPreviews.GetAsync($"video:{agentId}:{path}", token => MediaAssetResults.PreviewAsync(agents, agentId, IndexApiHandlers.NormalizeAgentPath(path), 256, token), cancellationToken);
-                    stream = new MemoryStream(bytes, writable: false);
-                }
-                catch (MediaChannelBusyException)
-                {
-                    context.Response.Headers.RetryAfter = "2";
-                    return Results.Json(new { error = "video_thumbnail_busy" }, statusCode: StatusCodes.Status503ServiceUnavailable);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    context.Response.Headers.RetryAfter = "5";
-                    return Results.Json(new { error = "video_thumbnail_timeout" }, statusCode: StatusCodes.Status503ServiceUnavailable);
-                }
-                catch (Exception exception) when (exception is IOException or WebSocketException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
-                {
-                    AppLogger.Warn($"Video thumbnail unavailable; errorType={exception.GetType().Name}");
-                    return Results.Json(new { error = "video_thumbnail_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
-                }
+                context.Response.Headers.RetryAfter = "2";
+                return Results.Json(new { error = "video_thumbnail_busy" }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
-            return stream is null ? Results.NotFound() : Results.Stream(stream, "image/jpeg");
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                context.Response.Headers.RetryAfter = "5";
+                return Results.Json(new { error = "video_thumbnail_timeout" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            catch (Exception exception) when (exception is IOException or WebSocketException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                AppLogger.Warn($"Video thumbnail unavailable; errorType={exception.GetType().Name}");
+                return Results.Json(new { error = "video_thumbnail_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
         });
         app.MapPost("/api/sync/v1/images", (SyncImagesRequest request) =>
         {
