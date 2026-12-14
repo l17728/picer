@@ -4,18 +4,38 @@
         Title="照片中的人物" Width="1100" Height="760" MinWidth="800" MinHeight="520"
         WindowStartupLocation="CenterOwner">
     <Grid Margin="10">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
-        <Border BorderBrush="#AAA" BorderThickness="1" Background="#222" Margin="0,0,10,0">
-            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
-                    <Grid x:Name="ImageStage">
-                        <Image x:Name="Photo" Stretch="Fill"/>
-                        <Canvas x:Name="FaceCanvas" Background="Transparent"/>
-                    </Grid>
-                </Viewbox>
-            </ScrollViewer>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Grid.ColumnSpan="2" Margin="0,0,0,8">
+            <ToggleButton x:Name="ShowFaceControls" DockPanel.Dock="Right" Content="人脸操作"
+                          Padding="10,4" Margin="8,0,0,0"/>
+            <Button DockPanel.Dock="Right" Content="复制文件名" Click="CopyFileName_Click"
+                    Padding="10,4" Margin="8,0,0,0"/>
+            <TextBlock x:Name="CopyStatus" DockPanel.Dock="Right" VerticalAlignment="Center"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <Label DockPanel.Dock="Left" Content="文件名" Target="{Binding ElementName=FileName}"/>
+            <TextBox x:Name="FileName" IsReadOnly="True" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="照片文件名"/>
+        </DockPanel>
+        <Border Grid.Row="1" BorderBrush="#AAA" BorderThickness="1" Background="#222">
+            <Viewbox Stretch="Uniform">
+                <Grid x:Name="ImageStage">
+                    <Image x:Name="Photo" Stretch="Fill"/>
+                    <Canvas x:Name="FaceCanvas" Background="Transparent"/>
+                </Grid>
+            </Viewbox>
         </Border>
-        <DockPanel Grid.Column="1">
+        <DockPanel Grid.Row="1" Grid.Column="1" Width="300" Margin="10,0,0,0">
+            <DockPanel.Style>
+                <Style TargetType="DockPanel">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsChecked, ElementName=ShowFaceControls}" Value="True">
+                            <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DockPanel.Style>
             <TextBlock DockPanel.Dock="Top" Text="选择人脸后确认或纠错。所有操作只更新人物索引，不修改照片。"
                        TextWrapping="Wrap" Margin="0,0,0,10"/>
             <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">

@@ -1,4 +1,5 @@
 using Picer.App.Infrastructure;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -23,11 +24,25 @@ public partial class FaceDetailWindow : Window
     {
         InitializeComponent();
         _image = image;
+        FileName.Text = System.IO.Path.GetFileName(image.Path);
         _repository = repository;
         _people = people;
         _initialFaceId = initialFaceId;
         Closed += (_, _) => _closed.Cancel();
         Loaded += async (_, _) => { try { await InitializeAsync(); } catch (Exception exception) { Status.Text = "加载失败：" + exception.Message; } };
+    }
+
+    private void CopyFileName_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(FileName.Text);
+            CopyStatus.Text = "已复制";
+        }
+        catch (ExternalException)
+        {
+            CopyStatus.Text = "剪贴板暂不可用，请重试";
+        }
     }
 
     private async Task InitializeAsync()
