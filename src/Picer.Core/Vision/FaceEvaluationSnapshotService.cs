@@ -23,13 +23,21 @@ public sealed class FaceEvaluationSnapshotService(VisionAnalysisRepository repos
         string dataVersion = "face-labels-v1", string? adapterVersion = null,
         string algorithmId = "face-embedding", string? embeddingModelVersion = null)
     {
-        var all = repository.GetEmbeddingsForMatching();
+        var (modelVersion, members) = CaptureMembers(embeddingModelVersion, randomSeed);
+        if (members.Count == 0) throw new InvalidOperationException("没有可用于评测快照的已确认人脸。");
+        return SaveSnapshot(modelVersion, members, randomSeed, dataVersion, adapterVersion, algorithmId);
+    }
+
+    internal (string ModelVersion, IReadOnlyList<FaceEvaluationSnapshotMember> Members) CaptureMembers(
+        string? embeddingModelVersion, int randomSeed = 20260907)
+    {
+        var all = repository.GetEmbeddingsForMatching(embeddingModelVersion);
         var positives = all.Where(face => face.AssignmentState == "confirmed" && face.PersonId is not null).ToArray();
-        if (positives.Length == 0) throw new InvalidOperationException("没有可用于评测快照的已确认人脸。");
+        if (positives.Length == 0) return (embeddingModelVersion ?? "none", []);
         var modelVersion = embeddingModelVersion ?? positives.GroupBy(face => face.ModelVersion).OrderByDescending(group => group.Count())
             .Select(group => group.Key).First();
         var selected = positives.Where(face => face.ModelVersion == modelVersion).ToArray();
-        var rejected = repository.GetRejectedFaceEmbeddings().Where(face => face.ModelVersion == modelVersion).ToArray();
+        var rejected = repository.GetRejectedFaceEmbeddings(modelVersion);
         var imageGroups = repository.GetTrainingLeakageGroups(selected.Select(face => face.ImageId)
             .Concat(rejected.Select(face => face.ImageId)));
         var members = new List<FaceEvaluationSnapshotMember>();
@@ -51,7 +59,12 @@ public sealed class FaceEvaluationSnapshotService(VisionAnalysisRepository repos
             members.Add(CreateMember($"video:{face.VideoFaceId}:{face.PersonId}:{face.Label}", null, face.VideoFaceId,
                 face.PersonId, face.Label, group, group, face.Embedding, Quality(face.DetectionConfidence, face.RelativeArea), randomSeed));
         }
-        members = members.OrderBy(member => member.SampleKey, StringComparer.Ordinal).ToList();
+        return (modelVersion, members.OrderBy(member => member.SampleKey, StringComparer.Ordinal).ToArray());
+    }
+
+    private FaceEvaluationSnapshot SaveSnapshot(string modelVersion, IReadOnlyList<FaceEvaluationSnapshotMember> members,
+        int randomSeed, string dataVersion, string? adapterVersion, string algorithmId)
+    {
         var adapter = adapterVersion ?? "none";
         var canonical = string.Join("\n", members.Select(member =>
             $"{member.SampleKey}|{member.PersonId}|{member.Label}|{member.Partition}|{member.LeakageGroup}|{member.EmbeddingHash}"));

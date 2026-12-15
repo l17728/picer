@@ -1443,6 +1443,9 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
         app.MapGet("/api/service/v1/classification/latest", () =>
             Results.Ok(new ClassificationProjectionService(db).GetLatestRun()));
         ClassificationV2Endpoints.Map(app, db, agents, isolatedSpace, classificationAuthorization);
+        if (isolatedSpace)
+            app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(() =>
+                InsightFaceCalibrationWorker.RunAsync(db.OpenReadOnlyConnection, app.Lifetime.ApplicationStopping)));
         app.MapPost("/api/service/v1/scenes/edit", (SceneDescriptionMutation request) =>
         {
             using var sceneDatabase=db.OpenIndependentConnection();

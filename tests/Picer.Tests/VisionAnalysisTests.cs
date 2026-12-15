@@ -135,6 +135,21 @@ public sealed class VisionAnalysisTests : IDisposable
     }
 
     [Fact]
+    public void AutomaticInsightFaceCalibrationWaitsForIndependentLabelsWithoutChangingThreshold()
+    {
+        var repository = new VisionAnalysisRepository(_database);
+        repository.SaveFaceMatchThreshold(InsightFaceCalibration.ModelVersion, .415, 20, 10);
+
+        var result = new InsightFaceCalibration(repository).Evaluate();
+
+        Assert.Equal("needs_independent_labels", result.Status);
+        Assert.Null(result.ProposedThreshold);
+        Assert.Equal(.415, repository.GetFaceMatchThreshold(InsightFaceCalibration.ModelVersion));
+        Assert.Equal(0, result.ValidationNegativeGroups);
+        Assert.Equal(0, result.TestNegativeGroups);
+    }
+
+    [Fact]
     public async Task ModelServiceProbe_RejectsInsecureRemoteEndpoint()
     {
         using var probe = new Picer.Core.Diagnostics.ModelServiceProbe();
