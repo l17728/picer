@@ -1,0 +1,10 @@
+# 生产分类双路上线与 InsightFace 校准
+
+- 源码提交 `5c63deaef411ed2b79cc76324fc1cba27b0d5cf1`。分类预算持久化与并发领取冲突定向回归 2 项通过。
+- 生产部署 `20261215T015128987Z` 通过版本和健康检查。五库备份为 `/opt/picer-index.backup-20261215T015128987Z`。
+- Linux x64 Release 单文件为 `G:\picer\artifacts\classification-concurrency-20261215\20261215T015128987Z\publish\Picer.IndexService`，SHA-256 `a6373a429e1f2a2862684a6c32dac7be5fb9ca1200488f067b8a78e8aeb3e288`。
+- Windows x64 自包含 Release 1.6.5 为 `G:\picer\artifacts\classification-concurrency-20261215\gui\Picer.App.exe`，SHA-256 `84CC2A1BF4F66F9F24C2972A85128773165B0A0FFA1AE239D42D8409F74754E9`。同目录 DLL 的 SHA-256 为 `454585BE2EB6B65C6F79122E10978B91BBD1EF70D07AD80178F2E19B072E407A`。本轮生产变更在服务端，GUI 已构建。
+
+原作业 `d571879e44ee4a2e952478abbcd7bf16` 部署前成功 1,632、失败 29、待处理 6,941、运行中 1，已用 2,923／10,000 次。生产容器核实 `PICER_CLASSIFICATION_CONCURRENCY=2`，本轮显式启用 `PICER_CLASSIFICATION_ENFORCE_CALL_BUDGET=1`。重启后的旧租约消化后，于北京时间 10:01 复查同一作业成功 1,639、失败 29、待处理 6,933、运行中 2，已用 2,935／10,000 次，Relay 在线 1 台。
+
+InsightFace 在现有生产镜像上做只读校准，仅输出汇总指标。模型为 `insightface-arcface`，样本含 4,725 张已确认人脸、8 位人物，6 位达到 20 张不同照片。同人及异人配对各取 200,000 对，现有与推荐阈值均为 0.415，此次配对误识率 10.38%，漏识率 48.32%。没有可用的已有独立测试快照。按来源分组的内部留出检查得到训练 3,684、验证 536、测试 505 个样本，但验证或测试分区缺少可用的正负标签组合。阈值保留 0.415，后续校准需补齐人工核验的异人负样本。
