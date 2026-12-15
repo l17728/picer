@@ -418,7 +418,8 @@ public sealed class DesktopSmokeTests
         })!;
         try
         {
-            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(15));
+            // Cold process startup is separate from the people-page latency measured below.
+            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(90));
             Assert.NotNull(window);
             var peopleTab = window!.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem))

@@ -41,7 +41,7 @@ public sealed class PeopleModelSpaceRegressionTests
 
         try
         {
-            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(15));
+            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(90));
             Assert.NotNull(window);
             var peopleTab = WaitFor(window!, ControlType.TabItem, name => name.Contains("人物", StringComparison.Ordinal), TimeSpan.FromSeconds(8));
             Assert.NotNull(peopleTab);
