@@ -11,3 +11,9 @@
 - 生产链路上视频大范围读取出现超时。提交 `e19d14d` 将请求拆为最多 128 KiB 的范围，逐段校验文件版本和范围。使用 Release 客户端重新读取 26,482 字节原图和 783,667 字节视频，结果均与源文件逐字节一致；另验证非零偏移的 131,072 字节及 FFmpeg 解码一帧。外部播放器窗口和主 GUI 全量索引模式切换仍待验收。
 - 含分段修复的 Windows x64 自包含 Release 1.6.5 位于 `G:\picer\artifacts\face-relay-stream-20261214\gui\Picer.App.exe`，SHA-256 `E03B62854475E426A2743AA51D82F6E2E82F92D796F756CD2FD627E4CF3981E1`。同目录 `Picer.App.dll` 的 SHA-256 为 `6D3D6A55B182907C98599C5DC8432A34029FAD5B021BB81EBBF98D80C39F512C`。通过严格构建、Relay 专项和隔离自包含启动，G 盘及开始菜单正式入口已更新。
 - 隔离验收来源已退出，授权转给本机正式 8445 IndexService。新进程 22976 从离线候选的 `index/Picer.IndexService.exe` 启动，并重新连接生产 Relay。原本机启动脚本备份为 `D:\VL-models\start-index-service.ps1.before-relay-20261214`。本机正式索引仍为空。生产照片空间原分类作业继续运行，复查成功 1,024、失败 9、待处理 7,569、运行中 1、调用 1,795／10,000。
+
+## 2026-12-15 外部播放验收补记
+
+在包含冲突人脸功能的构建上，桌面播放与浏览专项 8 项、Relay 连接与账号路由专项 4 项通过。使用独立账号服务、独立来源 IndexService 和合成 H.264 视频，从实际 WPF「设备索引（Relay）」窗口连接来源、切换视频并打开所选视频。外部验证窗口读取回环流，使用包内 FFmpeg 跳到第 2 秒并显示 640×360 帧。验证输出保存在 `G:\picer\artifacts\relay-playback-followup-20261215\isolated-player-probe-v3.log`，测试证据为同目录下的 `playback-desktop.trx`、`relay-core.trx` 和隔离播放器帧。生产照片空间未加入合成测试记录。
+
+只读复核本机正式 Relay 索引仍为 0 个来源、0 张照片和 0 段视频。生产真实素材播放需等待来源包含已授权媒体。该次窗口验证使用独立 FFmpeg 验证播放器，尚无 VLC 或 mpv 的同链路验收结果。主 GUI 全量索引模式切换仍待验收。
