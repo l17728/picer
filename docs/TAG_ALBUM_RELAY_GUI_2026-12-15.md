@@ -1,0 +1,22 @@
+# 标签确认与 Relay 主窗口浏览
+
+Release 候选包含 `1f27f44` 和 `81ad24b`。GUI 使用 Windows x64 Release，IndexService 使用 Linux x64 自包含 Release。生产入口切换及跨设备生产验收待执行。
+
+| 文件 | 构建路径 | SHA-256 |
+| --- | --- | --- |
+| GUI 启动器 | `G:\picer\artifacts\relay-main-catalog-20261215\gui\Picer.App.exe` | `947E6C6CA24DAA0544926727D28D71A2531B19647F7B9BD890763868614434B0` |
+| GUI 程序集 | `G:\picer\artifacts\relay-main-catalog-20261215\gui\Picer.App.dll` | `991BD252619AFDBC83F04366987FAC8A7EC8D4C82BF2CDAA03A483C6E5A91BD8` |
+| IndexService 启动器 | `G:\picer\artifacts\relay-main-catalog-20261215\index\Picer.IndexService` | `9C5917AE33F7609790AC171632F8783CAED57AEBD492353CB93ECA2B766BB931` |
+| IndexService 核心库 | `G:\picer\artifacts\relay-main-catalog-20261215\index\Picer.Core.dll` | `2877AC20554DD243529FE7814E1E3D5A3C0AC28E9DE6E2B84B1B3EDD8A40E253` |
+
+## 标签
+
+「标签与相册」随照片选择加载建议。规则使用已索引的 GPS、尺寸、构图和拍摄时间，并合并索引中已保存且仍与原文件版本一致的视觉模型标签建议。已拒绝或已绑定的标签会被过滤。选择照片时没有周期调度或模型请求。
+
+接受建议后，在同一数据库事务写入标签、同名相册和照片关联。服务模式先提交元数据再加载相册目录。分类浏览在「人物与主体 → 用户标签」显示这些标签及关联照片。大模型提议的动态分类通过现有审核入口发布。通过审核后的新节点可在代表照片匹配前显示。
+
+## Relay
+
+主窗口可通过「切换为设备索引（Relay）」选择已授权设备。该视图支持目录、搜索和媒体浏览，原图库可从顶部按钮返回。索引编辑操作仅从原图库进入。
+
+Windows Release 已在独立数据根启动并正常退出，校验使用包内运行时。标签相册与 Relay 连接器回归共 6 项通过。GUI 浏览和分页用例首次合跑有两个超时，拆出复测后两项均通过。
