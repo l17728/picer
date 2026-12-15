@@ -5,3 +5,5 @@
 - 源码提交 `272b12d89157bfd5a6d86e883292296f18f7c366`。
 - 视频人物核心回归 13 项、桌面定向回归 4 项通过。隔离索引验证了直接改标、移回待分类后再标注以及更新后的服务端读取。实际生产视频归属由用户在新版中确认。
 - Windows x64 自包含 Release 1.6.5 为 `G:\picer\artifacts\video-face-reassignment-20261215\gui\Picer.App.exe`，SHA-256 `4A07A4EEEEC61CF04077446121487D550585FA21C4034308F5ACE51C63015849`。同目录 DLL 的 SHA-256 为 `C603CACE73C4C2DC8A7B9BF686A1A2DF75C72E736AE0E071356FD933B566D7DD`。
+
+- 生产回读复核 `DXXT7429` 命中唯一的视频引用。通过正式视频详情接口分别读取 `insightface-arcface` 与 `legacy-video`，各有一条人脸时间轴记录，均为 `confirmed`，确认归属与用户指定目标一致。本次只读核验，未提交新的标注。
