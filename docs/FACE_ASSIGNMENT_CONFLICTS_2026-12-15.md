@@ -19,3 +19,19 @@ Windows x64 自包含 Release 1.6.5 位于 `G:\picer\artifacts\face-conflicts-20
 原分类作业续跑，三路配置及 10,000 次调用上限已复查，Relay 在线 1 台。部署后任务从成功 1,781 项继续到 1,788 项，失败 32 项，调用 3,216 次。重启后的运行中数量可包含尚未到期的旧租约。
 
 本机 GUI 正常切换到上述 Release，G 盘与开始菜单入口已更新，旧快捷方式备份在构建根目录 `shortcuts-before`。通过生产 UI Automation 核实「待确认推荐组」中显示「冲突人脸 · 0 张」，窗口响应正常。两种确认和撤销的写入路径已用隔离索引验证，生产验收未写入测试归属。
+
+## 离线安装候选
+
+从 `b34f13a` 的干净工作区构建 Windows x64 自包含 Release 1.6.5，包含已上线的人物页优化、冲突人脸和分类撤销。构建根目录为 `G:\picer\artifacts\face-conflicts-offline-20261215`。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `installers/Picer-v1.6.5-win-x64-setup.exe` | `efcdb996d4ad744dfa0d8464884d58292510847cbd7228d4bea3d9f59eef2615` |
+| `installers/Picer.MediaAgent-v1.6.5-win-x64-setup.exe` | `b28845873d60db6ebebffaa77e62f6cfd496760010e09d9c6b0ef236a788304f` |
+| `payload/Picer.App.dll` | `7c9e91d3e02d1f69cedbd90e6d9741bc4a8e47b44c4c29f305169f63d44612df` |
+| `payload/media-agent/Picer.MediaAgent.dll` | `f7f9b3ee576efcb07385a49a0a1f8384207ee37592d39a2190d4891d49850f5e` |
+| `index/Picer.IndexService.exe` | `5af38267ad835e5841c877f32fe59e79a0eccf663fc8b1b3cddb358526a565f9` |
+
+两个安装包均通过隔离安装、重复升级、卸载、用户数据保留及内置 FFmpeg、FFprobe 验证。GUI 使用安装目录内的 `coreclr.dll`，窗口持续响应后正常退出。验证记录位于构建根目录 `installer-validation/877c3d0e045248119564779a84a11412/result.json`。安装验证工具已增加可设置的冷启动等待时限，并在窗口持续响应后判定启动通过。本轮本机验证使用 360 秒上限。
+
+较早的完整核心回归中，账号人脸确认曾超时，索引修复测试在清理临时库时遇到 Windows 共享锁。索引修复测试清理增加了仅针对共享锁和锁冲突的有限重试。用当前代码复跑两组专项，共 9 项通过。当前安装包处于本地发布候选，尚未创建发行标签。

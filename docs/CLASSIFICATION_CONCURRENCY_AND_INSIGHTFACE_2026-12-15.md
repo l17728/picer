@@ -14,3 +14,5 @@ InsightFace 在现有生产镜像上做只读校准，仅输出汇总指标。�
 北京时间 11:36 按现场要求将 `PICER_CLASSIFICATION_CONCURRENCY` 调为 3，保留 `PICER_CLASSIFICATION_ENFORCE_CALL_BUDGET=1`。沿用已部署的 IndexService 构建。配置回滚副本为 `/etc/systemd/system/picer-index.service.d/93-classification-20261215.conf.before-three-20261215T033607Z`，服务重启后健康检查通过。原作业继续运行，预算仍为 10,000 次，Relay 在线 1 台。切换期间界面「运行中」包含旧进程的有效任务租约，领取逻辑会在最长 6 分钟后回收过期租约。
 
 旧租约消化后从生产数据库只读核实 3 个有效租约。账号接口复查成功 1,731、失败 30、待处理 6,839、运行中 3，已用 3,110／10,000 次。
+
+冲突人脸上线后再次只读检查 InsightFace 留出集，仍得到训练 3,684、验证 536、测试 505，验证或测试分区仍缺少可用的正负标签组合。保留生产阈值 0.415。
