@@ -82,7 +82,8 @@ public sealed class RelayIndexHttpHandler : HttpMessageHandler
             if (asset || path == RelayIndexQuery.LeasePath) return RelayAssetResponse.Decode(response);
             if (RelayIndexQuery.TryPhoto(path, out _, out _) || RelayIndexQuery.TryVideoThumbnail(path, out _))
                 return RelayPhotoResponse.Decode(response);
-            if (RelayIndexQuery.TryRecord(path, out _, out _) && response.AsSpan().SequenceEqual("null"u8))
+            if ((RelayIndexQuery.TryRecord(path, out _, out _) || RelayIndexQuery.TryVideoDetails(path, out _, out _)) &&
+                response.AsSpan().SequenceEqual("null"u8))
                 return new(HttpStatusCode.NotFound);
             return new(HttpStatusCode.OK) { Content = new ByteArrayContent(response) };
         }

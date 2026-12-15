@@ -5,6 +5,15 @@ namespace Picer.Tests;
 
 public sealed class RelayWireProtocolTests
 {
+    [Theory]
+    [InlineData("GET", "api/gateway/v1/people", true)]
+    [InlineData("POST", "api/gateway/v1/people", false)]
+    [InlineData("GET", "api/gateway/v1/videos/7/details?model=insightface-arcface", true)]
+    [InlineData("GET", "api/gateway/v1/videos/7/details?model=insightface-arcface%26other%3D1", false)]
+    [InlineData("GET", "api/gateway/v1/videos/0/details?model=insightface-arcface", false)]
+    public void MainIndexMetadataRoutesAllowOnlyNarrowReads(string verb, string path, bool expected)
+        => Assert.Equal(expected, RelayIndexQuery.IsSupported(verb, path));
+
     [Fact]
     public void KeyExchangeAndEncryptedFramesRoundTripThroughBoundedWireEnvelope()
     {

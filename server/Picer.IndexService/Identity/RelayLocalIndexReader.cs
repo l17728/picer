@@ -112,6 +112,11 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
             catch (Exception e) when (e is IOException or TimeoutException or WebSocketException or InvalidOperationException)
             { return RelayPhotoResponse.Status(HttpStatusCode.ServiceUnavailable); }
         }
+        var videoDetails = RelayIndexQuery.TryVideoDetails(query.Path, out var detailId, out var model);
+        if ((videoDetails || query.Path == RelayIndexQuery.PeoplePath) &&
+            !peer.Scope.Split(' ').Contains("index.read", StringComparer.Ordinal))
+            throw new InvalidDataException("relay_index_scope_required");
+
         object? value = query.Path switch
         {
             "health" => reader.Health(),
@@ -119,9 +124,11 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
             "api/gateway/v1/directories" => await reader.ListDirectoriesAsync(token),
             "api/gateway/v1/albums" => reader.ListAlbums(),
             "api/gateway/v1/tags" => reader.ListTags(),
+            RelayIndexQuery.PeoplePath => reader.ListPeople(),
             "api/gateway/v1/browser-metadata" => reader.GetBrowseMetadata(),
             "api/gateway/v1/search" => await reader.SearchAsync(ReadBody<GatewaySearchRequest>(query), token),
             "api/gateway/v1/video-search" => await SearchVideosAsync(ReadBody<GatewayVideoSearchRequest>(query)),
+            _ when videoDetails => reader.GetVideoDetails(detailId, model),
             _ when RelayIndexQuery.TryRecord(query.Path, out var recordId, out var video) =>
                 video ? await reader.GetVideoAsync(recordId, token) : await reader.GetAsync(recordId, token),
             _ => throw new InvalidDataException("relay_query_unsupported")

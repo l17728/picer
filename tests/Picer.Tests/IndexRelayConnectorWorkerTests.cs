@@ -57,7 +57,11 @@ public sealed class IndexRelayConnectorWorkerTests
             foreach (var file in new[] { "one.jpg", "two.jpg" })
                 db.UpsertImage(new ImageRecord { SourceId = source.Id, Path = Path.Combine(root, file), FileSize = 123,
                     ModifiedUtc = DateTime.UtcNow, IndexedUtc = DateTime.UtcNow, Status = ImageStatus.Active });
-            var handlers = new IndexApiHandlers(db, thumbs, new VideoRepository(db));
+            var videos = new VideoRepository(db);
+            var videoPath = Path.Combine(root, "fixture.mp4");
+            File.WriteAllBytes(videoPath, [1, 2, 3]);
+            var video = videos.Upsert(source.Id, videoPath);
+            var handlers = new IndexApiHandlers(db, thumbs, videos);
             sourceService = IndexServiceHost.Build(Path.Combine(root, "local-index"), port: 0, bearerToken: "picer-test-token");
             var sourceUrl = await IndexServiceHost.StartAsync(sourceService.App);
             await using var sourceAgent = await MediaStreamingTests.TestAgent.StartAsync(root, sourceUrl, ServiceSecurity.ComputeSpkiPin(sourceService.Certificate));
@@ -102,7 +106,11 @@ public sealed class IndexRelayConnectorWorkerTests
                 Assert.Equal(handlers.ListTags().Select(t => t.Id), (await gateway.ListTagsAsync(deadline.Token)).Select(t => t.Id));
                 Assert.Equal(handlers.ListAlbums().Select(a => a.Id), (await gateway.ListAlbumsAsync(deadline.Token)).Select(a => a.Id));
                 Assert.NotNull(await gateway.GetBrowseMetadataAsync(deadline.Token));
-                Assert.Empty((await gateway.SearchVideosAsync(new(), cancellationToken: deadline.Token)).Items);
+                Assert.Equal(video.Id, Assert.Single((await gateway.SearchVideosAsync(new(), cancellationToken: deadline.Token)).Items).Id);
+                Assert.Empty(await gateway.ListPeopleAsync(deadline.Token));
+                var videoDetails = await gateway.GetVideoDetailsAsync(video.Id, "insightface-arcface", deadline.Token);
+                Assert.NotNull(videoDetails);
+                Assert.Equal(video.Id, videoDetails.Video.Id);
                 Assert.Equal(Assert.Single(handlers.ListSources()).Path, Assert.Single(await gateway.ListSourcesAsync(deadline.Token)).Path);
                 var filters = new SearchFilters();
                 var direct = await handlers.SearchAsync(new(filters, 2, null), deadline.Token);
