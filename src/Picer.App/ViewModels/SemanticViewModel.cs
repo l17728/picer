@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Picer.Core.Data;
+using Picer.Core.Logging;
 using Picer.Core.Search;
 using Picer.App.Infrastructure;
 
@@ -67,8 +69,8 @@ public partial class SemanticViewModel : ObservableObject
         try
         {
         var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db, reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray()));
-        Tags = new(snapshot.Tags.Select(tag => new TagItemViewModel(tag)));
-        Albums = new(snapshot.Albums.Select(album => new AlbumItemViewModel(album)));
+        UpdateTags(snapshot.Tags);
+        UpdateAlbums(snapshot.Albums);
             StatusText = $"已加载 {Tags.Count} 个标签、{Albums.Count} 个相册";
         }
         catch
@@ -121,18 +123,52 @@ public partial class SemanticViewModel : ObservableObject
         SetCurrentImage(_selectedImageIds.FirstOrDefault());
     }
 
-    public void LoadTags()
+    public void LoadTags() => UpdateTags(SemanticEngine.GetTags(_db));
+
+    public void LoadAlbums() => UpdateAlbums(SemanticEngine.GetAlbums(_db));
+
+    private void UpdateTags(IEnumerable<Tag> tags)
     {
-        Tags.Clear();
-        foreach (var tag in SemanticEngine.GetTags(_db))
-            Tags.Add(new TagItemViewModel(tag));
+        var selected = SelectedTag?.Tag.Id;
+        var existing = Tags.ToDictionary(item => item.Tag.Id);
+        var rows = tags.Select(tag => existing.TryGetValue(tag.Id, out var item) &&
+            item.Tag.Name == tag.Name && item.Tag.CreatedUtc == tag.CreatedUtc ? item : new TagItemViewModel(tag)).ToArray();
+        UiWork.ReconcileRows(Tags, rows);
+        SelectedTag = selected is long id ? Tags.FirstOrDefault(item => item.Tag.Id == id) : null;
     }
 
-    public void LoadAlbums()
+    private void UpdateAlbums(IEnumerable<Album> albums)
     {
-        Albums.Clear();
-        foreach (var album in SemanticEngine.GetAlbums(_db))
-            Albums.Add(new AlbumItemViewModel(album));
+        var selected = SelectedAlbum?.Album.Id;
+        var existing = Albums.ToDictionary(item => item.Album.Id);
+        var rows = albums.Select(album => existing.TryGetValue(album.Id, out var item) && item.Album.Name == album.Name &&
+            item.Album.CreatedUtc == album.CreatedUtc && item.Album.CreatorId == album.CreatorId &&
+            item.Album.Description == album.Description ? item : new AlbumItemViewModel(album)).ToArray();
+        UiWork.ReconcileRows(Albums, rows);
+        SelectedAlbum = selected is long id ? Albums.FirstOrDefault(item => item.Album.Id == id) : null;
+    }
+
+    [RelayCommand]
+    private async Task RefreshCatalogAsync()
+    {
+        if (IsBusy) return;
+        var started = Stopwatch.GetTimestamp();
+        IsBusy = true;
+        try
+        {
+            var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db,
+                reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray()));
+            UpdateTags(snapshot.Tags);
+            UpdateAlbums(snapshot.Albums);
+            StatusText = $"已刷新 {Tags.Count} 个标签、{Albums.Count} 个相册";
+            AppLogger.Info($"GUI data timing; page=catalog; stage=refresh-completed; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Error("Tag and album refresh failed", exception);
+            StatusText = "标签与相册刷新失败，请重试";
+        }
+        finally { IsBusy = false; }
     }
 
     [RelayCommand]
@@ -235,7 +271,7 @@ public partial class SemanticViewModel : ObservableObject
         {
             var albums = await UiWork.RunDatabaseAsync(() => SemanticEngine.AutoCreateTimeLineAlbums(_db));
             var refreshed = await UiWork.ReadSnapshotAsync("Semantic.Albums", _db, reader => SemanticEngine.GetAlbums(reader).ToArray());
-            Albums = new(refreshed.Select(album => new AlbumItemViewModel(album)));
+            UpdateAlbums(refreshed);
             StatusText = $"时间线相册已增量更新；新建 {albums.Count} 个，其余仅补充新增照片";
             _changed?.Invoke();
         }
@@ -253,8 +289,8 @@ public partial class SemanticViewModel : ObservableObject
         {
             var albums = await UiWork.RunDatabaseAsync(() => SemanticEngine.AutoCreateCameraAlbums(_db, autoTag: true));
             var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db, reader => (Albums: SemanticEngine.GetAlbums(reader).ToArray(), Tags: SemanticEngine.GetTags(reader).ToArray()));
-            Albums = new(snapshot.Albums.Select(album => new AlbumItemViewModel(album)));
-            Tags = new(snapshot.Tags.Select(tag => new TagItemViewModel(tag)));
+            UpdateAlbums(snapshot.Albums);
+            UpdateTags(snapshot.Tags);
             StatusText = $"相机相册已增量更新；新建 {albums.Count} 个，其余仅补充新增照片和标签";
             _changed?.Invoke();
         }

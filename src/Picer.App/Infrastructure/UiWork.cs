@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Windows.Threading;
 using Picer.Core.Logging;
@@ -93,6 +94,20 @@ internal static class UiWork
         await DatabaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try { await Task.Run(work, cancellationToken).ConfigureAwait(false); }
         finally { DatabaseGate.Release(); }
+    }
+
+    public static void ReconcileRows<T>(ObservableCollection<T> current, IReadOnlyList<T> rows) where T : class
+    {
+        var retained = rows.ToHashSet(ReferenceEqualityComparer.Instance);
+        for (var index = current.Count - 1; index >= 0; index--)
+            if (!retained.Contains(current[index])) current.RemoveAt(index);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (index < current.Count && ReferenceEquals(current[index], rows[index])) continue;
+            var oldIndex = current.IndexOf(rows[index]);
+            if (oldIndex < 0) current.Insert(index, rows[index]);
+            else current.Move(oldIndex, index);
+        }
     }
 
     public static async Task AddInBatchesAsync<T>(IEnumerable<T> items, Action<T> add,

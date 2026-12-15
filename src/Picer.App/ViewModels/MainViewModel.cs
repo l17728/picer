@@ -660,7 +660,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             MatchedCount = page.TotalCount;
             _searchLoadedRecords.Clear();
             _searchLoadedRecords.AddRange(page.Items);
-            if (Images.Count > 0) ApplySearchRefresh(displayItems, cts.Token);
+            if (Images.Count > 0) ApplyMediaRefresh(Images, displayItems, cts.Token);
             else foreach (var row in displayItems.Chunk(8))
             {
                 cts.Token.ThrowIfCancellationRequested();
@@ -691,27 +691,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
             : (MatchedCount > TotalCount ? $"显示 {TotalCount} / 共 {MatchedCount} 张图片" : $"共 {MatchedCount} 张图片");
     }
 
-    private void ApplySearchRefresh(IReadOnlyList<ImageItemViewModel> incoming, CancellationToken token)
+    private static void ApplyMediaRefresh(ObservableCollection<ImageItemViewModel> current,
+        IReadOnlyList<ImageItemViewModel> incoming, CancellationToken token)
     {
-        var existing = Images.Where(item => !item.IsVideo).ToLookup(item => item.Id);
+        var existing = current.ToLookup(item => (item.IsVideo, item.Id));
         var rows = incoming.Select(item =>
         {
-            var previous = existing[item.Id].FirstOrDefault();
+            var previous = existing[(item.IsVideo, item.Id)].FirstOrDefault();
             if (previous is null) return item;
-            if (previous.TryReuseSearchPhoto(item, token)) return previous;
+            if (previous.TryReuseMediaRow(item, token)) return previous;
             item.ReusePhotoThumbnail(previous);
             return item;
         }).ToArray();
-        var retained = rows.ToHashSet();
-        for (var index = Images.Count - 1; index >= 0; index--)
-            if (!retained.Contains(Images[index])) Images.RemoveAt(index);
-        for (var index = 0; index < rows.Length; index++)
-        {
-            if (index < Images.Count && ReferenceEquals(Images[index], rows[index])) continue;
-            var current = Images.IndexOf(rows[index]);
-            if (current < 0) Images.Insert(index, rows[index]);
-            else if (current != index) Images.Move(current, index);
-        }
+        UiWork.ReconcileRows(current, rows);
     }
 
     [RelayCommand]
@@ -2388,9 +2380,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             LoadVideoPosterPathAsync, token, _services)).ToArray();
     }
 
+    private (long? Source, long? Album, string Path, string? Prefix, bool Scene, bool Geo, bool AlbumRoot)? _displayedDirectory;
+
     private async void LoadImagesForSelectedDirectory()
     {
         if (SelectedDirectory is null) return;
+        var started = Stopwatch.GetTimestamp();
         var version = Interlocked.Increment(ref _directoryLoadVersion);
         var previousCancellation = _directoryLoadCts;
         previousCancellation?.Cancel();
@@ -2400,13 +2395,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var selectedDirectory = SelectedDirectory;
         bool IsCurrentLoad() => !cts.IsCancellationRequested && version == Volatile.Read(ref _directoryLoadVersion) &&
             ReferenceEquals(SelectedDirectory, selectedDirectory);
-        DirectoryImages.Clear();
-        DirectoryTimelineItems.Clear();
-        PrepareDirectoryTimelineForLoading();
+        var directory = (selectedDirectory.SourceId, selectedDirectory.AlbumId, selectedDirectory.FullPath,
+            selectedDirectory.RemotePathPrefix, selectedDirectory.IsSceneAnchor, selectedDirectory.IsGeoNode, selectedDirectory.IsAlbumRoot);
+        var refreshing = _displayedDirectory == directory && DirectoryImages.Count > 0;
+        if (!refreshing)
+        {
+            _displayedDirectory = null;
+            DirectoryImages.Clear();
+            DirectoryTimelineItems.Clear();
+            PrepareDirectoryTimelineForLoading();
+        }
         try
         {
             if (selectedDirectory.IsAlbumRoot && selectedDirectory.AnchorImageIds.Count == 0)
             {
+                DirectoryImages.Clear();
+                DirectoryTimelineItems.Clear();
                 OnPropertyChanged(nameof(DirectoryImageCount));
                 StatusText = $"请选择“{selectedDirectory.Name}”下的一个相册";
                 return;
@@ -2438,7 +2442,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var displayItems = photoItems.Concat(videoItems)
                 .OrderBy(item => IsChronologicalAscending ? item.EffectiveTime.Ticks : -item.EffectiveTime.Ticks)
                 .ThenBy(item => item.Id).ToArray();
-            var displayed = 0;
+            if (!IsCurrentLoad()) return;
+            if (refreshing) ApplyMediaRefresh(DirectoryImages, displayItems, cts.Token);
+            var displayed = refreshing ? displayItems.Length : 0;
             while (displayed < displayItems.Length)
             {
                 cts.Token.ThrowIfCancellationRequested();
@@ -2461,8 +2467,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 await Dispatcher.Yield(DispatcherPriority.Background);
             }
             if (!IsCurrentLoad()) return;
-            RefreshDirectoryTimelineView(resetPosition: true);
+            _displayedDirectory = directory;
+            RefreshDirectoryTimelineView(resetPosition: !refreshing);
             OnPropertyChanged(nameof(DirectoryImageCount));
+            AppLogger.Info($"GUI data timing; page=directory; stage={(refreshing ? "refresh" : "load")}-completed; count={DirectoryImages.Count}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
             StatusText = $"[{selectedDirectory.Name}] 已显示 {DirectoryImages.Count} 个媒体项";
 
             if (!_services.ServiceMode && !selectedDirectory.IsSceneAnchor && !selectedDirectory.IsGeoNode &&
@@ -2752,8 +2760,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             CurrentTimelineAnchor = _timelineAnchors.FirstOrDefault() ?? "";
         DirectoryTimelineItems.Clear();
         foreach (var image in DirectoryImages) AddTimelineItem(image);
-        using (DirectoryImagesView.DeferRefresh())
+        if (DirectoryImagesView.GroupDescriptions.Count > 0 || DirectoryImagesView.Filter is not null)
         {
+            using var refresh = DirectoryImagesView.DeferRefresh();
             DirectoryImagesView.GroupDescriptions.Clear();
             DirectoryImagesView.Filter = null;
         }

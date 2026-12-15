@@ -143,9 +143,9 @@ public partial class ImageItemViewModel : ObservableObject
             _thumbnail = previous._thumbnail;
     }
 
-    internal bool TryReuseSearchPhoto(ImageItemViewModel next, CancellationToken pageCancellation)
+    internal bool TryReuseMediaRow(ImageItemViewModel next, CancellationToken pageCancellation)
     {
-        if (IsVideo || next.IsVideo || !SameRecord(Record, next.Record) || BurstTimeRange != next.BurstTimeRange ||
+        if (VideoRecord != next.VideoRecord || !SameRecord(Record, next.Record) || BurstTimeRange != next.BurstTimeRange ||
             BurstMembers.Count != next.BurstMembers.Count ||
             BurstMembers.Zip(next.BurstMembers).Any(pair => !SameRecord(pair.First.Record, pair.Second.Record)))
             return false;

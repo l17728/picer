@@ -565,7 +565,10 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <Border Grid.ColumnSpan="2" Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}" BorderBrush="{DynamicResource {x:Static SystemColors.ControlDarkBrushKey}}" BorderThickness="1" Padding="10" Margin="4,0,4,8">
-                        <TextBlock Text="{Binding SelectionSummary}" TextWrapping="Wrap"/>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="刷新" Command="{Binding RefreshCatalogCommand}" Padding="12,4" Margin="8,0,0,0"/>
+                            <TextBlock Text="{Binding SelectionSummary}" TextWrapping="Wrap"/>
+                        </DockPanel>
                     </Border>
                     <GroupBox Grid.Row="1" Header="用户标签" Margin="4" Padding="10">
                         <DockPanel>
