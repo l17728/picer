@@ -20,3 +20,13 @@ Release 候选包含 `1f27f44` 和 `81ad24b`。GUI 使用 Windows x64 Release，
 主窗口可通过「切换为设备索引（Relay）」选择已授权设备。该视图支持目录、搜索和媒体浏览，原图库可从顶部按钮返回。索引编辑操作仅从原图库进入。
 
 Windows Release 已在独立数据根启动并正常退出，校验使用包内运行时。标签相册与 Relay 连接器回归共 6 项通过。GUI 浏览和分页用例首次合跑有两个超时，拆出复测后两项均通过。
+
+## 2026-12-16 部署前检查
+
+最终源码的 GUI 浏览和分页回归整组复跑，11 项全部通过。以 `4cabdf287400` 构建了 Windows 索引服务与 Linux 部署包，并验证 Windows 服务可在隔离数据根启动和监听。生产索引服务和原 GUI 仍在运行。生产分类只读快照有 3,026 项成功、4 项已分析未归类、41 项失败、4 项已领取、5,528 项待处理。服务器可用空间约 8.1 GiB，数据库相关文件约 3.27 GiB。
+
+| 文件 | 构建路径 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 自包含 Release | `G:\picer\artifacts\relay-production-preflight-20261216\index-win-x64\Picer.IndexService.exe` | `95239021B2EABF4394362E609BAA18A679B8F4CBC47D5BCA6371B5772D3CF6B7` |
+| Linux x64 单文件 Release | `G:\picer\artifacts\relay-production-preflight-20261216\20261215T165849304Z\publish\Picer.IndexService` | `F35F92B4F9BCD242880D94F9B5C542FC523A79969165D134795D80962A6DBFD2` |
+| Linux 部署包 | `G:\picer\artifacts\relay-production-preflight-20261216\picer-index-20261215T165849304Z.zip` | `531FDD144B65F265B9565DA5CA7432A08CD81F29483528609153CA661DB856A4` |
