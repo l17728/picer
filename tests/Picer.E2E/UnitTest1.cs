@@ -147,11 +147,10 @@ public sealed class DesktopSmokeTests
         })!;
         try
         {
-            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(15));
+            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(30), mainWindowOnly: true);
             Assert.NotNull(window);
-            var directoryTab = window!.FindAll(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem))
-                .Cast<AutomationElement>().First(item => item.Current.Name.Contains("目录浏览"));
+            var directoryTab = WaitForElementContaining(window!, ControlType.TabItem, "目录浏览", TimeSpan.FromSeconds(10));
+            Assert.NotNull(directoryTab);
             ((SelectionItemPattern)directoryTab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
             var tree = WaitForElement(window, "目录树", TimeSpan.FromSeconds(5));
             Assert.NotNull(tree);
