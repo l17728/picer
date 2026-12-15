@@ -36,3 +36,5 @@ InsightFace 在现有生产镜像上做只读校准，仅输出汇总指标。�
 从已有错误建议直接移到正确人物，原建议会作为拒绝记录保存，新归属作为人工确认。原先没有建议的人脸直接归类只增加人工确认记录。
 
 IndexService 候选加入 InsightFace 自动评估。每个活动照片空间在后台检查标注变化，复用按来源组隔离的训练、验证和测试分区。样本门禁要求验证和测试各有至少 20 个独立正样本来源组和 10 个独立负样本来源组。阈值候选仅用验证集挑选，再用保留的测试集检查误识与漏识。当前接入为只读影子评估，输出汇总状态和候选阈值，不改写匹配阈值、人脸归属或原件，不调用 MediaAgent 或外部训练服务。成熟后仍需用正式推荐算法验证自动应用和回滚。
+
+自动评估功能提交 `af911d3` 与 Relay 读取提交 `803b74b` 已合并构建 Linux x64 自包含 Release，路径为 `G:\picer\artifacts\insightface-auto-calibration-20261215\index\Picer.IndexService`，程序 SHA-256 为 `9C5917AE33F7609790AC171632F8783CAED57AEBD492353CB93ECA2B766BB931`，`Picer.IndexService.dll` SHA-256 为 `E20D43F4F8D5AAD11BE6CC136C23CB8C9ADEC699527A56F092EFB7292BCBE3C8`。严格构建通过，校准与 Relay 专项 14/14 通过，加入人物列表和视频详情断言后，Relay 隔离端到端复跑 1/1 通过。证据为构建目录上级的 `candidate.trx` 和 `relay-metadata-rerun.trx`。候选尚未部署到生产。
