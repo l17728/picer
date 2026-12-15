@@ -30,3 +30,11 @@ Windows Release 已在独立数据根启动并正常退出，校验使用包内�
 | Windows x64 自包含 Release | `G:\picer\artifacts\relay-production-preflight-20261216\index-win-x64\Picer.IndexService.exe` | `95239021B2EABF4394362E609BAA18A679B8F4CBC47D5BCA6371B5772D3CF6B7` |
 | Linux x64 单文件 Release | `G:\picer\artifacts\relay-production-preflight-20261216\20261215T165849304Z\publish\Picer.IndexService` | `F35F92B4F9BCD242880D94F9B5C542FC523A79969165D134795D80962A6DBFD2` |
 | Linux 部署包 | `G:\picer\artifacts\relay-production-preflight-20261216\picer-index-20261215T165849304Z.zip` | `531FDD144B65F265B9565DA5CA7432A08CD81F29483528609153CA661DB856A4` |
+
+## 2026-12-16 生产部署与验收
+
+Linux 首次因空间门槛停止。最旧的部署备份压缩后通过逐文件比对和 SHA-256 复查，归档为 `/opt/picer-index.backup-20261215T015128987Z.tar.gz`。随后部署 `20261215T171548246Z`，源码 `ed50e815b42f`，单文件 Release 位于 `G:\picer\artifacts\relay-production-deploy-20261216\20261215T171548246Z\publish\Picer.IndexService`，SHA-256 为 `347B1AE7867D8160709E0CFAD1DE3C9DF3CAD19FBF82D217DE924B6F39F39840`。五库停写快照和旧服务程序位于 `/opt/picer-index.backup-20261215T171548246Z`。部署后健康、版本和分类原作业续跑通过。
+
+Windows 来源服务已切到上表所列 Release，进程 9296，停写备份位于 `G:\PicerData\backups\relay-upgrade-20261216-012108`。开始菜单已指向新版 GUI，生产窗口进程 15184。通过实际窗口验证 Relay 设备选择、目录、照片列表、视频 `DXXT7429` 列表、写入隔离和返回原图库。网关只读复核通过照片和视频搜索、人物列表以及视频详情。本轮沿用此前仅登记一张照片和一段视频的生产来源。
+
+自动校准已在生产运行。验证集有 12 个独立负样本来源组，测试集有 6 个，未达到测试集 10 个组的门槛，阈值保持 0.415。
