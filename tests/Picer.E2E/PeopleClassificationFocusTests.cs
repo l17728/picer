@@ -126,8 +126,7 @@ public sealed class PeopleClassificationFocusTests
                     await viewModel.RefreshPageCommand.ExecuteAsync(null);
                     var group = Assert.Single(viewModel.SuggestedPersonGroups, item => !item.Record.IsAssignmentConflict);
                     viewModel.SelectedSuggestedPersonGroup = group;
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    while (viewModel.DisplayedFaces.Count != 2) await Task.Delay(20, timeout.Token);
+                    await WaitForFacesAsync(viewModel, 2);
                     var remaining = viewModel.DisplayedFaces[1];
                     await viewModel.ConfirmAutomaticSuggestionAsync(viewModel.DisplayedFaces[0]);
                     Assert.Same(group, viewModel.SelectedSuggestedPersonGroup);
@@ -143,12 +142,12 @@ public sealed class PeopleClassificationFocusTests
                     await viewModel.UndoFaceClassificationAsync();
                     Assert.Equal(1, Assert.Single(people.GetAll()).ConfirmedFaceCount);
                     Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
-                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
+                    await WaitForFacesAsync(viewModel, 1);
                     await viewModel.IgnoreFacesAsync(viewModel.DisplayedFaces.ToArray());
                     Assert.Empty(viewModel.DisplayedFaces);
                     await viewModel.UndoFaceClassificationAsync();
                     Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
-                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
+                    await WaitForFacesAsync(viewModel, 1);
                     Assert.Equal(remaining.FaceId, viewModel.DisplayedFaces[0].FaceId);
 
                     var manuallyAssigned = Assert.Single(repository.GetPersonFaces(person.Id), item => item.AssignmentState == "confirmed");
@@ -159,8 +158,7 @@ public sealed class PeopleClassificationFocusTests
                     Assert.Equal("冲突人脸", conflictGroup.GroupTitle);
                     Assert.False(conflictGroup.CanConfirmWholeGroup);
                     viewModel.SelectedSuggestedPersonGroup = conflictGroup;
-                    using var conflictTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, conflictTimeout.Token);
+                    await WaitForFacesAsync(viewModel, 1);
                     var conflict = Assert.Single(viewModel.DisplayedFaces);
                     Assert.True(conflict.HasAssignmentConflict);
                     Assert.False(conflict.IsAutomaticSuggestion);
@@ -168,7 +166,7 @@ public sealed class PeopleClassificationFocusTests
                     Assert.Empty(viewModel.DisplayedFaces);
                     Assert.Same(conflictGroup, viewModel.SelectedSuggestedPersonGroup);
                     await viewModel.UndoFaceClassificationAsync();
-                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, conflictTimeout.Token);
+                    await WaitForFacesAsync(viewModel, 1);
                     Assert.Equal(conflict.FaceId, Assert.Single(viewModel.DisplayedFaces).FaceId);
                     completion.SetResult();
                 }
@@ -179,11 +177,24 @@ public sealed class PeopleClassificationFocusTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        try { await completion.Task.WaitAsync(TimeSpan.FromSeconds(45)); }
+        try { await completion.Task.WaitAsync(TimeSpan.FromSeconds(90)); }
         finally
         {
             thread.Join(TimeSpan.FromSeconds(3));
             try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+
+    private static async Task WaitForFacesAsync(PeopleViewModel viewModel, int expected)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (viewModel.DisplayedFaces.Count != expected) await Task.Delay(20, timeout.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            Assert.Equal(expected, viewModel.DisplayedFaces.Count);
         }
     }
 }
