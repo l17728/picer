@@ -2398,6 +2398,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var directory = (selectedDirectory.SourceId, selectedDirectory.AlbumId, selectedDirectory.FullPath,
             selectedDirectory.RemotePathPrefix, selectedDirectory.IsSceneAnchor, selectedDirectory.IsGeoNode, selectedDirectory.IsAlbumRoot);
         var refreshing = _displayedDirectory == directory && DirectoryImages.Count > 0;
+        var previewShown = false;
         if (!refreshing)
         {
             _displayedDirectory = null;
@@ -2415,8 +2416,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 StatusText = $"请选择“{selectedDirectory.Name}”下的一个相册";
                 return;
             }
+            var showPreview = !refreshing && DirectoryMediaFilter == DirectoryMediaFilter.Images &&
+                !selectedDirectory.IsTimelineAlbum && !selectedDirectory.IsAlbumRoot && selectedDirectory.AlbumId is null;
             var records = _services.ServiceMode && selectedDirectory.SourceId is { } remoteSourceId
-                ? await LoadRemoteDirectoryImagesAsync(remoteSourceId, selectedDirectory.RemotePathPrefix, cts.Token)
+                ? await LoadRemoteDirectoryImagesAsync(remoteSourceId, selectedDirectory.RemotePathPrefix,
+                    IsChronologicalAscending ? SortDirection.Ascending : SortDirection.Descending,
+                    showPreview ? ShowPreview : null, cts.Token)
                 : _services.ServiceMode && (selectedDirectory.IsSceneAnchor || selectedDirectory.IsGeoNode || selectedDirectory.IsAlbumRoot || selectedDirectory.AlbumId is not null)
                     ? await LoadRemoteDirectoryImagesByIdsAsync(selectedDirectory.AnchorImageIds, cts.Token)
                 : await UiWork.ReadSnapshotAsync("Directory.Images", _db, reader => selectedDirectory.IsSceneAnchor || selectedDirectory.IsGeoNode || selectedDirectory.IsAlbumRoot
@@ -2443,8 +2448,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 .OrderBy(item => IsChronologicalAscending ? item.EffectiveTime.Ticks : -item.EffectiveTime.Ticks)
                 .ThenBy(item => item.Id).ToArray();
             if (!IsCurrentLoad()) return;
-            if (refreshing) ApplyMediaRefresh(DirectoryImages, displayItems, cts.Token);
-            var displayed = refreshing ? displayItems.Length : 0;
+            if (refreshing || previewShown) ApplyMediaRefresh(DirectoryImages, displayItems, cts.Token);
+            var displayed = refreshing || previewShown ? displayItems.Length : 0;
             while (displayed < displayItems.Length)
             {
                 cts.Token.ThrowIfCancellationRequested();
@@ -2544,23 +2549,50 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException) { }
         catch (UnauthorizedAccessException) { }
-        catch (Exception exception) { StatusText = $"目录照片加载失败：{exception.Message}"; }
+        catch (Exception exception)
+        {
+            if (IsCurrentLoad()) StatusText = previewShown ? "剩余目录照片加载失败，已保留首批照片" : $"目录照片加载失败：{exception.Message}";
+        }
+
+        void ShowPreview(IReadOnlyList<ImageRecord> firstPage)
+        {
+            if (!IsCurrentLoad()) return;
+            foreach (var record in firstPage.Where(record => record.Status == ImageStatus.Active)
+                .OrderBy(record => IsChronologicalAscending ? SceneTimeClusterService.EffectiveTime(record).Ticks : -SceneTimeClusterService.EffectiveTime(record).Ticks)
+                .ThenBy(record => record.Id).Take(48))
+                DirectoryImages.Add(new ImageItemViewModel(record, cts.Token, _services));
+            previewShown = DirectoryImages.Count > 0;
+            if (!previewShown) return;
+            OnPropertyChanged(nameof(DirectoryImageCount));
+            StatusText = $"已显示首批 {DirectoryImages.Count} 张照片，正在加载其余照片…";
+            AppLogger.Info($"GUI data timing; page=directory; stage=first-page-ready; count={DirectoryImages.Count}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+        }
     }
 
-    private async Task<List<ImageRecord>> LoadRemoteDirectoryImagesAsync(long sourceId, string? directoryPath, CancellationToken token)
+    private async Task<List<ImageRecord>> LoadRemoteDirectoryImagesAsync(long sourceId, string? directoryPath,
+        SortDirection direction, Action<IReadOnlyList<ImageRecord>>? showPreview, CancellationToken token)
     {
         var records = new List<ImageRecord>();
         string? cursor = null;
+        var filters = new SearchFilters
+        {
+            SourceId = sourceId,
+            DirectoryPath = directoryPath,
+            IncludeMissing = false,
+            SortBy = SortField.TakenDate,
+            SortDir = direction
+        };
         do
         {
-            var page = await _services.Gateway.SearchAsync(new SearchFilters
+            var firstPage = cursor is null;
+            var page = await _services.Gateway.SearchAsync(filters,
+                pageSize: firstPage && showPreview is not null ? 96 : 500, cursor: cursor, cancellationToken: token);
+            token.ThrowIfCancellationRequested();
+            if (firstPage && page.NextCursor is not null && showPreview is not null)
             {
-                SourceId = sourceId,
-                DirectoryPath = directoryPath,
-                IncludeMissing = false,
-                SortBy = SortField.TakenDate,
-                SortDir = SortDirection.Descending
-            }, pageSize: 500, cursor: cursor, cancellationToken: token);
+                showPreview(page.Items);
+                await Dispatcher.Yield(DispatcherPriority.Background);
+            }
             records.AddRange(page.Items);
             cursor = page.NextCursor;
         } while (cursor is not null);
