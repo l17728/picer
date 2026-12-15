@@ -17,3 +17,9 @@
 在包含冲突人脸功能的构建上，桌面播放与浏览专项 8 项、Relay 连接与账号路由专项 4 项通过。使用独立账号服务、独立来源 IndexService 和合成 H.264 视频，从实际 WPF「设备索引（Relay）」窗口连接来源、切换视频并打开所选视频。外部验证窗口读取回环流，使用包内 FFmpeg 跳到第 2 秒并显示 640×360 帧。验证输出保存在 `G:\picer\artifacts\relay-playback-followup-20261215\isolated-player-probe-v3.log`，测试证据为同目录下的 `playback-desktop.trx`、`relay-core.trx` 和隔离播放器帧。生产照片空间未加入合成测试记录。
 
 只读复核本机正式 Relay 索引仍为 0 个来源、0 张照片和 0 段视频。生产真实素材播放需等待来源包含已授权媒体。该次窗口验证使用独立 FFmpeg 验证播放器，尚无 VLC 或 mpv 的同链路验收结果。主 GUI 全量索引模式切换仍待验收。
+
+## 2026-12-15 真实媒体隔离复验
+
+从 MediaAgent 已授权的媒体目录选取一张真实 JPEG 和 `DXXT7429` 视频，在隔离的账户服务和来源 IndexService 中复验。经 Relay 读取的原图共 2,229,406 字节，SHA-256 与源文件一致。从实际 WPF「设备索引（Relay）」窗口打开该视频后，独立 FFmpeg 验证播放器经回环流跳转至第 2 秒并解码出 720×1280 画面，视频源文件的 SHA-256 前后一致。探针结果位于 `G:\picer\artifacts\relay-playback-followup-20261215`。正式 GUI 路径、构建提交与校验值见[冲突人脸交付记录](FACE_ASSIGNMENT_CONFLICTS_2026-12-15.md)。
+
+生产 Relay 已配对的本机来源索引仍为 0 个来源、0 张照片、0 段视频，真实素材的生产验收待该索引包含可浏览的授权记录后进行。
