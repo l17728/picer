@@ -151,7 +151,7 @@ public sealed class PeopleClassificationFocusTests
                     while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
                     Assert.Equal(remaining.FaceId, viewModel.DisplayedFaces[0].FaceId);
 
-                    var manuallyAssigned = Assert.Single(repository.GetPersonFaces(person.Id));
+                    var manuallyAssigned = Assert.Single(repository.GetPersonFaces(person.Id), item => item.AssignmentState == "confirmed");
                     var alternative = people.Create("Alternate fixture");
                     people.RecordAssignmentConflicts([(manuallyAssigned.FaceId, person.Id, alternative.Id)], expectedEpoch: null);
                     await viewModel.RefreshPageCommand.ExecuteAsync(null);
