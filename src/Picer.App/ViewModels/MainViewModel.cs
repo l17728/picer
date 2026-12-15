@@ -278,25 +278,38 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     }
 
+    private bool _loadingInitialSources;
+    private Task? _videoPageLoad;
+
+    public Task InitializeVideoPageAsync() => _videoPageLoad ??= Video.LoadAsync();
+
     public async Task InitializeAsync()
     {
         var started = Stopwatch.GetTimestamp();
         await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-        await ReloadSourcesAsync();
-        await ApplySearchAndFilterAsync();
+        var remoteSources = _services.ServiceMode ? _services.Gateway.ListSourcesAsync() : null;
+        var browseMetadata = _services.ServiceMode ? _services.Gateway.GetBrowseMetadataAsync() : null;
+        if (browseMetadata is not null) People.UseStartupBrowseMetadata(browseMetadata);
+        _loadingInitialSources = true;
+        try { await ReloadSourcesAsync(remoteSources); }
+        finally { _loadingInitialSources = false; }
+        OnPropertyChanged(nameof(IsLibraryEmpty));
+
+        var search = ApplySearchAndFilterAsync();
+        if (browseMetadata is not null)
+        {
+            await LoadDirectoryTreeCoreAsync(remoteSources, browseMetadata);
+            PicerEventSource.Log.StartupStage("directory-tree-ready", Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            await Task.WhenAll(search, LoadLookupValuesAsync(browseMetadata));
+            await BackfillTagAlbumsAsync();
+            PicerEventSource.Log.StartupStage("first-page-ready", Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return;
+        }
+
+        await search;
         await LoadLookupValuesAsync();
-        var tagAlbumsCreated = await UiWork.RunDatabaseAsync(() => SemanticEngine.BackfillTagAlbums(_db));
-        if (tagAlbumsCreated > 0)
-            AppLogger.Info($"Tag album backfill created {tagAlbumsCreated} user-tag albums");
+        await BackfillTagAlbumsAsync();
         await LoadDirectoryTreeAsync();
-        // Load the persisted video mirror immediately in both modes. In
-        // service mode the authoritative refresh runs in the background and
-        // can take substantially longer than first-page rendering; the later
-        // mirror refresh preserves the current selection and reloads details.
-        await Video.LoadAsync();
-        // Populate model selectors before cold mirror synchronization competes
-        // for SQLite. Large people lists remain lazy until that tab is opened.
-        await People.PrepareSelectorsAsync();
         if (!_services.ServiceMode)
         {
             _ = EnrichLocationHierarchyAsync();
@@ -305,6 +318,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         PicerEventSource.Log.StartupStage("first-page-ready", Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         if (!_services.ServiceMode)
             BackfillBurstGroupsAsync().Forget();
+    }
+
+    private async Task BackfillTagAlbumsAsync()
+    {
+        var created = await UiWork.RunDatabaseAsync(() => SemanticEngine.BackfillTagAlbums(_db));
+        if (created > 0) AppLogger.Info($"Tag album backfill created {created} user-tag albums");
     }
 
     public async Task RefreshFromRemoteMirrorAsync(bool localSourceUpdate = false, bool refreshFaceSelectors = false)
@@ -320,10 +339,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         _directoryClassification.Reload();
-        await ReloadSourcesAsync();
+        var remoteSources = _services.ServiceMode ? _services.Gateway.ListSourcesAsync() : null;
+        await ReloadSourcesAsync(remoteSources);
         await ApplySearchAndFilterAsync();
-        await LoadDirectoryTreeAsync();
-        _ = Video.LoadAsync();
+        await LoadDirectoryTreeCoreAsync(remoteSources);
+        if (_videoPageLoad is not null) _videoPageLoad = Video.LoadAsync();
         if (refreshFaceSelectors)
         {
             await People.PrepareSelectorsAsync(refresh: true);
@@ -358,7 +378,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    partial void OnSelectedSourceChanged(SourceNodeViewModel? value) => LoadImages();
+    partial void OnSelectedSourceChanged(SourceNodeViewModel? value)
+    {
+        if (!_loadingInitialSources) LoadImages();
+    }
 
     public void SetDirectoryMediaFilter(int selectedIndex)
     {
@@ -517,13 +540,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SelectedSource = Sources.FirstOrDefault(s => s.SourceId == previous) ?? Sources.FirstOrDefault();
     }
 
-    private async Task ReloadSourcesAsync()
+    private async Task ReloadSourcesAsync(Task<IReadOnlyList<SourceFolder>>? existingRequest = null)
     {
         var previous = SelectedSource?.SourceId;
         if (_services.ServiceMode)
         {
             IReadOnlyList<SourceFolder> remoteSources;
-            try { remoteSources = await _services.Gateway.ListSourcesAsync(); }
+            try { remoteSources = await (existingRequest ?? _services.Gateway.ListSourcesAsync()); }
             catch (Exception exception)
             {
                 StatusText = "服务器来源目录暂不可用；不会显示本机镜像冒充服务器结果";
@@ -554,13 +577,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SelectedSource = Sources.FirstOrDefault(source => source.SourceId == previous) ?? Sources.FirstOrDefault();
     }
 
-    private async Task LoadLookupValuesAsync()
+    private async Task LoadLookupValuesAsync(Task<GatewayBrowseMetadata>? existingRequest = null)
     {
         if (_services.ServiceMode)
         {
             try
             {
-                var browseTask = _services.Gateway.GetBrowseMetadataAsync();
+                var browseTask = existingRequest ?? _services.Gateway.GetBrowseMetadataAsync();
                 People.UseStartupBrowseMetadata(browseTask);
                 var tagsTask = _services.Gateway.ListTagsAsync();
                 var peopleTask = _services.Gateway.ListPeopleAsync();
@@ -1664,14 +1687,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private long _directoryTreeGeneration;
 
     [RelayCommand]
-    private async Task LoadDirectoryTreeAsync()
+    private Task LoadDirectoryTreeAsync() => LoadDirectoryTreeCoreAsync();
+
+    private async Task LoadDirectoryTreeCoreAsync(Task<IReadOnlyList<SourceFolder>>? sources = null,
+        Task<GatewayBrowseMetadata>? browseMetadata = null)
     {
         var generation = Interlocked.Increment(ref _directoryTreeGeneration);
         var selectedPath = SelectedDirectory?.FullPath;
         var selectedAlbumId = SelectedDirectory?.AlbumId;
         if (_services.ServiceMode)
         {
-            await LoadRemoteDirectoryTreeAsync(generation, selectedPath, selectedAlbumId);
+            await LoadRemoteDirectoryTreeAsync(generation, selectedPath, selectedAlbumId, sources, browseMetadata);
             return;
         }
         var snapshot = await UiWork.ReadSnapshotAsync("Library.Tree", _db, reader =>
@@ -1755,14 +1781,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
               DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot);
     }
 
-    private async Task LoadRemoteDirectoryTreeAsync(long generation, string? selectedPath, long? selectedAlbumId)
+    private async Task LoadRemoteDirectoryTreeAsync(long generation, string? selectedPath, long? selectedAlbumId,
+        Task<IReadOnlyList<SourceFolder>>? existingSources, Task<GatewayBrowseMetadata>? existingMetadata)
     {
         var started = Stopwatch.GetTimestamp();
         try
         {
-            var sourcesTask = _services.Gateway.ListSourcesAsync();
+            var sourcesTask = existingSources ?? _services.Gateway.ListSourcesAsync();
             var directoriesTask = _services.Gateway.ListDirectoriesAsync();
-            var browseMetadataTask = _services.Gateway.GetBrowseMetadataAsync();
+            var browseMetadataTask = existingMetadata ?? _services.Gateway.GetBrowseMetadataAsync();
             await Task.WhenAll(sourcesTask, directoriesTask, browseMetadataTask);
             var sources = await sourcesTask;
             var directories = await directoriesTask;

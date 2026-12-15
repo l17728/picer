@@ -555,6 +555,7 @@ public partial class MainWindow : Window
             await _mainVm.People.InitializePageAsync();
         }
         else if (MainTabs.SelectedIndex == 3) await _mainVm.Semantic.InitializePageAsync();
+        else if (MainTabs.SelectedIndex == 4) await _mainVm.InitializeVideoPageAsync();
     }
 
     private void VideoGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
