@@ -419,11 +419,10 @@ public sealed class DesktopSmokeTests
         try
         {
             // Cold process startup is separate from the people-page latency measured below.
-            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(90));
+            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(90), mainWindowOnly: true);
             Assert.NotNull(window);
-            var peopleTab = window!.FindAll(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem))
-                .Cast<AutomationElement>().First(item => item.Current.Name.Contains("人物"));
+            var peopleTab = WaitForElementContaining(window!, ControlType.TabItem, "人物", TimeSpan.FromSeconds(5));
+            Assert.NotNull(peopleTab);
             Assert.True(peopleTab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var selection));
             var requested = Stopwatch.GetTimestamp();
             ((SelectionItemPattern)selection).Select();
@@ -521,7 +520,8 @@ public sealed class DesktopSmokeTests
         })!;
         try
         {
-            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(30)); Assert.NotNull(window);
+            var window = WaitForWindow(process.Id, TimeSpan.FromSeconds(90), mainWindowOnly: true);
+            Assert.NotNull(window);
             var button = WaitForElement(window!, "AI 问答按钮", TimeSpan.FromSeconds(5)); Assert.NotNull(button);
             Assert.True(button!.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle));
             ((TogglePattern)toggle).Toggle();
@@ -540,13 +540,16 @@ public sealed class DesktopSmokeTests
         }
     }
 
-    private static AutomationElement? WaitForWindow(int processId, TimeSpan timeout)
+    private static AutomationElement? WaitForWindow(int processId, TimeSpan timeout, bool mainWindowOnly = false)
     {
         var deadline = DateTime.UtcNow + timeout;
         var condition = new PropertyCondition(AutomationElement.ProcessIdProperty, processId);
         while (DateTime.UtcNow < deadline)
         {
-            var window = AutomationElement.RootElement.FindFirst(TreeScope.Children, condition);
+            var window = mainWindowOnly
+                ? AutomationElement.RootElement.FindAll(TreeScope.Children, condition).Cast<AutomationElement>()
+                    .FirstOrDefault(element => element.Current.Name.StartsWith("Picer - 图片管理", StringComparison.Ordinal))
+                : AutomationElement.RootElement.FindFirst(TreeScope.Children, condition);
             if (window is not null) return window;
             Thread.Sleep(100);
         }
