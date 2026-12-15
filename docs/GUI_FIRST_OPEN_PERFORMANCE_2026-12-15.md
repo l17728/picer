@@ -7,3 +7,13 @@
 Windows x64 自包含 Release 候选为 `G:\picer\artifacts\gui-first-open-20261215\gui\Picer.App.exe`。EXE 的 SHA-256 为 `61BD66F23AE4D16107590288C5472875434CB6712A996E08E3A583FBD4D10639`，同目录 DLL 的 SHA-256 为 `D2AD1C1A4FA86C2AAFB04A36EE83020A03DB53F95339121E7CED1DD286DEAAAB`。Debug 和 Release 严格构建均通过。Release 隔离冒烟确认窗口响应、使用包内 `coreclr.dll` 并正常退出，证据位于 `smoke/package-smoke-4ee87dc8d715446e81bca81d2c8d9928/result.json`。现用 GUI 与快捷方式尚未切换。
 
 桌面专项首轮 9/10 通过，覆盖搜索分页、人物首开和分类焦点。目录树用例在目录页签就绪前查询控件而失败。测试改为等待主窗口及目录页签后，目录树定向复跑 1/1 通过。证据为构建根目录下的 `desktop-first-open.trx` 和 `directory-first-open-rerun.trx`。
+
+## 列表刷新与页面计时
+
+源码提交 `3d21c3e`。视频页新增「刷新」，同一查询的新列表到达后按视频 ID 更新，保留未变化的视频行与选中项。手动刷新也更新所选视频详情。搜索结果等待新首批数据准备完成后，按记录与连拍内容复用未变化的条目，照片内容身份和缩略图路径一致时复用已解码的小图。旧查询的分页在更新期间暂停。
+
+主窗口页签日志记录首次进入与切回后的调度器渲染回合，人物、标签与相册、视频另记录加载任务完成。搜索首批结果、人物刷新完成和人脸缩略图可用有独立计时，既有人物、视频和远程目录加载日志仍可用于比较。隔离空库冒烟已采集到一条搜索首批结果耗时 771 ms 的日志，该数据只验证日志采集，不能代表生产库加载速度。正式图库的多轮新旧版本对比，以及目录和标签与相册的逐记录刷新仍待验证。
+
+严格 Debug 和 Release 构建通过。桌面专项首轮 9/11 通过，2 个既有分类浏览分页用例触发 25 秒用例超时。最终源码的分页、人物分类焦点与视频刷新专项 9/9 通过。回归证据在 `G:\picer\artifacts\gui-refresh-20261215` 的 `desktop-refresh.trx` 和 `desktop-refresh-final.trx`。
+
+Windows x64 自包含 Release 候选为 `G:\picer\artifacts\gui-refresh-20261215\gui-final\Picer.App.exe`，EXE SHA-256 为 `7AB0E1653A1E6299CC3DE6E1DFA5EE356A380BA8233053A4A2E7389CB4C460E4`，DLL SHA-256 为 `FC654CFB435A9EE00CEE628C0F3EB32CB3E1EF1AF6AC78D0C7B5F754B65302EB`。首轮 180 秒冷启动检查超时，同一候选用 360 秒上限重跑通过，验证窗口响应、包内运行时和正常退出。证据为 `smoke/package-smoke-de0a169092384d9097c103395ebdae97/result.json`。现用正式 GUI 与快捷方式尚未切换。
