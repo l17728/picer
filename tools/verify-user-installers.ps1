@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$AssetDirectory,
     [string]$TestRoot,
+    [ValidateRange(5, 600)][int]$StartupTimeoutSeconds = 45,
     [switch]$VerifyLiveService
 )
 $ErrorActionPreference = 'Stop'
@@ -49,7 +50,7 @@ foreach ($product in @(
         $probe = & $ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of json $synthetic | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or $probe.streams[0].width -ne 64 -or $probe.streams[0].height -ne 48) { throw 'Bundled FFprobe failed.' }
         if ($product.Name -eq 'Picer') {
-            & (Join-Path $PSScriptRoot 'verify-p1-package.ps1') -PackageRoot $destination -TestRoot $root
+            & (Join-Path $PSScriptRoot 'verify-p1-package.ps1') -PackageRoot $destination -TestRoot $root -StartupTimeoutSeconds $StartupTimeoutSeconds
         }
         if ($VerifyLiveService) {
             $probeOutput = & dotnet run --project (Join-Path $PSScriptRoot 'Picer.ServiceProbe/Picer.ServiceProbe.csproj') -c Release -- $destination

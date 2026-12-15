@@ -1,4 +1,8 @@
-﻿param([string]$PackageRoot = (Join-Path $PSScriptRoot "../artifacts/p1-release-20261008/Picer-win-x64"), [string]$TestRoot)
+﻿param(
+    [string]$PackageRoot = (Join-Path $PSScriptRoot "../artifacts/p1-release-20261008/Picer-win-x64"),
+    [string]$TestRoot,
+    [ValidateRange(5, 600)][int]$StartupTimeoutSeconds = 45
+)
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($TestRoot)) { $TestRoot = Join-Path $PSScriptRoot '../artifacts/p1-tests' }
 $PackageRoot = (Resolve-Path -LiteralPath $PackageRoot).Path.TrimEnd('\', '/')
@@ -18,20 +22,27 @@ $process = [System.Diagnostics.Process]::Start($launch)
 $failure = $null
 $result = $null
 try {
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
+    $responsiveSince = $null
     do {
         Start-Sleep -Milliseconds 500
         $process.Refresh()
         if ($process.HasExited) { throw "Packaged GUI exited: $($process.ExitCode)" }
-    } until ($process.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -gt $deadline)
+        if ($process.MainWindowHandle -ne 0 -and $process.Responding) {
+            if ($null -eq $responsiveSince) { $responsiveSince = [DateTime]::UtcNow }
+        } else {
+            $responsiveSince = $null
+        }
+        $ready = $null -ne $responsiveSince -and ([DateTime]::UtcNow - $responsiveSince).TotalSeconds -ge 2
+    } until ($ready -or [DateTime]::UtcNow -gt $deadline)
     if ($process.MainWindowHandle -eq 0) {
         $startupLog = Join-Path $smokeRoot 'data\logs\crash.log'
-        throw "Packaged GUI did not show a window within 45 seconds; startupLogPresent=$(Test-Path -LiteralPath $startupLog); processId=$($process.Id); isolatedDataRoot=$smokeRoot"
+        throw "Packaged GUI did not show a window within $StartupTimeoutSeconds seconds; startupLogPresent=$(Test-Path -LiteralPath $startupLog); processId=$($process.Id); isolatedDataRoot=$smokeRoot"
     }
+    if (-not $ready) { throw "Packaged GUI did not become responsive within $StartupTimeoutSeconds seconds" }
     if ($process.MainWindowTitle -ne 'Picer - 图片管理（本地）') { throw "Unexpected GUI window: $($process.MainWindowTitle)" }
     $runtime = @($process.Modules | Where-Object { $_.ModuleName -eq 'coreclr.dll' })
     if ($runtime.Count -ne 1 -or -not $runtime[0].FileName.StartsWith($PackageRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'GUI did not load its self-contained runtime' }
-    Start-Sleep -Seconds 5
     $process.Refresh()
     if ($process.HasExited -or -not $process.Responding) { throw 'Packaged GUI is not responding' }
     $result = [ordered]@{ package=$PackageRoot; dataRoot=$smokeRoot; window=$process.MainWindowTitle; selfContainedRuntime=$runtime[0].FileName; responding=$process.Responding; processId=$process.Id; checkedUtc=[DateTime]::UtcNow.ToString('o') }
