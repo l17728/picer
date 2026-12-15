@@ -17,3 +17,9 @@ Windows x64 自包含 Release 候选为 `G:\picer\artifacts\gui-first-open-20261
 严格 Debug 和 Release 构建通过。桌面专项首轮 9/11 通过，2 个既有分类浏览分页用例触发 25 秒用例超时。最终源码的分页、人物分类焦点与视频刷新专项 9/9 通过。回归证据在 `G:\picer\artifacts\gui-refresh-20261215` 的 `desktop-refresh.trx` 和 `desktop-refresh-final.trx`。
 
 Windows x64 自包含 Release 候选为 `G:\picer\artifacts\gui-refresh-20261215\gui-final\Picer.App.exe`，EXE SHA-256 为 `7AB0E1653A1E6299CC3DE6E1DFA5EE356A380BA8233053A4A2E7389CB4C460E4`，DLL SHA-256 为 `FC654CFB435A9EE00CEE628C0F3EB32CB3E1EF1AF6AC78D0C7B5F754B65302EB`。首轮 180 秒冷启动检查超时，同一候选用 360 秒上限重跑通过，验证窗口响应、包内运行时和正常退出。证据为 `smoke/package-smoke-de0a169092384d9097c103395ebdae97/result.json`。现用正式 GUI 与快捷方式尚未切换。
+
+## 目录和标签相册增量刷新
+
+源码提交 `9118e84`。重新加载同一个目录时保留当前画面，查询完成后按记录增量更新索引媒体。未变化的媒体行继续使用已加载的缩略图，时间轴保留仍存在的时间锚点。首次进入目录仍分批呈现。标签与相册新增「刷新」，从同一索引快照读取两类记录，按 ID 更新列表并恢复仍存在的选中项。两页都记录刷新完成耗时。
+
+Debug 和 Release 严格构建通过，目录树、账户同步两种来源组合及视频刷新专项共 4/4 通过。证据为 `G:\picer\artifacts\gui-catalog-refresh-20261215\desktop.trx`。同一目录的 `gui/Picer.App.exe` 是 Windows x64 自包含 Release 候选，EXE SHA-256 为 `4B52E66D1EC1B96CF3883C1CCF3688F3445E54423412BB86A593347B3D84545C`，DLL SHA-256 为 `26F0F94DA52FB642382EF991463E31D2180825D19D4A4633CFA6EF741CC87301`。隔离冒烟证据为 `smoke/package-smoke-2d7423263422429291c273018abbbc78/result.json`。生产图库上的首开与刷新对比、完整缩略图可见计时仍待现场验证。现用 GUI 与快捷方式尚未切换。
