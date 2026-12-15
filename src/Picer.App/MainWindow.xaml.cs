@@ -345,6 +345,89 @@ public partial class MainWindow : Window
         }
     }
 
+    private Views.ServiceBrowsePanel? _relayPanel;
+    private DeviceAccountClient? _relayAccount;
+    private HttpIndexGateway? _relayGateway;
+    private RemoteThumbnailCache? _relayThumbnails;
+    private object? _originalContent;
+    private string? _originalTitle;
+
+    private void SwitchRelayIndex_Click(object sender, RoutedEventArgs e)
+    {
+        if (_relayPanel is not null) return;
+        if (!File.Exists(AppPaths.AccountCredentialPath))
+        {
+            MessageBox.Show(this, "请先登录照片空间并完成设备授权。", "设备索引");
+            return;
+        }
+        try
+        {
+            _relayAccount = new WindowsDeviceCredentialStore(AppPaths.AccountCredentialPath).OpenClient();
+            var picker = new Views.RelayIndexBrowserWindow(_relayAccount, selectForMainWindow: true) { Owner = this };
+            if (picker.ShowDialog() != true || picker.SelectedGateway is not { } gateway)
+            {
+                CloseRelayIndex();
+                return;
+            }
+            _relayGateway = gateway;
+            var cacheRoot = Path.Combine(AppPaths.DataRoot, "relay-thumbnails", gateway.MediaCacheScope);
+            var key = Picer.Core.Security.ClientMediaCacheKeyStore.LoadOrCreate(cacheRoot);
+            try { _relayThumbnails = new RemoteThumbnailCache(cacheRoot, new Picer.Core.Security.MediaFileCipher(key)); }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
+            var services = new ClientServices { Gateway = gateway, ServiceMode = true, RemoteThumbnails = _relayThumbnails };
+            var panel = new Views.ServiceBrowsePanel(new ServiceBrowseViewModel(gateway, services), autoLoad: true, readOnly: true);
+            _relayPanel = panel;
+            _originalContent = Content;
+            _originalTitle = Title;
+            var close = new Button { Content = "返回原图库", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(12, 8, 12, 0) };
+            close.Click += (_, _) =>
+            {
+                if (panel.ViewModel.OpenOriginalCommand.IsRunning || panel.ViewModel.PreviewCommand.IsRunning)
+                {
+                    MessageBox.Show(this, "请先关闭正在查看的照片或视频。", "设备索引");
+                    return;
+                }
+                CloseRelayIndex();
+            };
+            var relayContent = new DockPanel();
+            DockPanel.SetDock(close, Dock.Top);
+            relayContent.Children.Add(close);
+            relayContent.Children.Add(_relayPanel);
+            Content = relayContent;
+            Title = "Picer - 设备索引（Relay，只读）";
+        }
+        catch (Exception exception)
+        {
+            CloseRelayIndex();
+            MessageBox.Show(this, $"切换设备索引失败：{exception.GetType().Name}", "设备索引");
+        }
+    }
+
+    private void CloseRelayIndex()
+    {
+        _relayPanel?.ViewModel.CancelThumbnailWork();
+        _relayPanel = null;
+        if (_originalContent is not null)
+        {
+            Content = _originalContent;
+            Title = _originalTitle ?? Title;
+            _originalContent = null;
+            _originalTitle = null;
+        }
+        _relayGateway?.Dispose();
+        _relayGateway = null;
+        _relayAccount?.Dispose();
+        _relayAccount = null;
+        _relayThumbnails?.Dispose();
+        _relayThumbnails = null;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        CloseRelayIndex();
+        base.OnClosed(e);
+    }
+
     private async void BootstrapService_Click(object sender, RoutedEventArgs e)
     {
         var backup = AppPaths.AgentCredentialPath + ".bootstrap-backup";
@@ -899,6 +982,7 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (_relayPanel is not null) return;
         if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && MainTabs.SelectedIndex == 2
             && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
         {

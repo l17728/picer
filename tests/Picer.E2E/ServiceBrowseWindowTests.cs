@@ -146,7 +146,7 @@ public sealed class ServiceBrowseWindowTests
                 window.Show();
                 window.Activate();
                 window.UpdateLayout();
-                var search = (System.Windows.Controls.TextBox)window.FindName("SearchBox");
+                var search = (System.Windows.Controls.TextBox)window.BrowsePanel.FindName("SearchBox");
                 search.Text = "keyboard query";
                 Assert.True(window.HandleShortcut(System.Windows.Input.Key.F, System.Windows.Input.ModifierKeys.Control));
                 Assert.True(search.IsKeyboardFocusWithin);
@@ -154,7 +154,7 @@ public sealed class ServiceBrowseWindowTests
                 Assert.Equal("搜索图片", System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(search)!.GetName());
                 Assert.NotNull(window.FindResource(SystemParameters.FocusVisualStyleKey));
                 Assert.True(window.HandleShortcut(System.Windows.Input.Key.L, System.Windows.Input.ModifierKeys.Control));
-                Assert.True(((System.Windows.Controls.TreeView)window.FindName("SourcesTree")).IsKeyboardFocusWithin);
+                Assert.True(((System.Windows.Controls.TreeView)window.BrowsePanel.FindName("SourcesTree")).IsKeyboardFocusWithin);
                 Assert.False(window.HandleShortcut(System.Windows.Input.Key.Delete, System.Windows.Input.ModifierKeys.None));
                 Assert.False(window.HandleShortcut(System.Windows.Input.Key.F, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Alt));
                 window.HandleShortcut(System.Windows.Input.Key.F, System.Windows.Input.ModifierKeys.Control);
@@ -164,7 +164,7 @@ public sealed class ServiceBrowseWindowTests
                 window.UpdateLayout();
                 var bounds = search.TransformToAncestor(window).TransformBounds(new Rect(search.RenderSize));
                 Assert.True(bounds.Right <= window.ActualWidth, "最小窗口下搜索框必须完整可见");
-                Assert.True(((System.Windows.Controls.ListBox)window.FindName("Photos")).ActualWidth >= 192);
+                Assert.True(((System.Windows.Controls.ListBox)window.BrowsePanel.FindName("Photos")).ActualWidth >= 192);
             }
             catch (Exception exception) { failure = exception; }
             finally { window?.Close(); }

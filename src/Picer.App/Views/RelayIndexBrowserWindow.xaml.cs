@@ -24,11 +24,15 @@ public partial class RelayIndexBrowserWindow : Window
     private string? _next;
     private bool _busy;
     private bool _openingMedia;
+    private readonly bool _selectForMainWindow;
+    internal HttpIndexGateway? SelectedGateway { get; private set; }
 
-    public RelayIndexBrowserWindow(DeviceAccountClient account)
+    public RelayIndexBrowserWindow(DeviceAccountClient account, bool selectForMainWindow = false)
     {
         _account = account;
+        _selectForMainWindow = selectForMainWindow;
         InitializeComponent();
+        if (selectForMainWindow) ConnectDevice.Content = "在主窗口打开";
         Loaded += async (_, _) => await RefreshDevicesAsync();
         Closing += (_, args) => args.Cancel = _openingMedia;
         Closed += (_, _) =>
@@ -57,6 +61,12 @@ public partial class RelayIndexBrowserWindow : Window
             {
                 var sources = await connected.ListSourcesAsync(_closed.Token);
                 _closed.Token.ThrowIfCancellationRequested();
+                if (_selectForMainWindow)
+                {
+                    SelectedGateway = connected;
+                    DialogResult = true;
+                    return;
+                }
                 _gateway?.Dispose();
                 _gateway = connected;
                 Sources.ItemsSource = new[] { new SourceChoice(null, "全部来源") }
@@ -67,7 +77,7 @@ public partial class RelayIndexBrowserWindow : Window
             }
             catch
             {
-                if (!ReferenceEquals(_gateway, connected)) connected.Dispose();
+                if (!ReferenceEquals(_gateway, connected) && !ReferenceEquals(SelectedGateway, connected)) connected.Dispose();
                 throw;
             }
             await LoadPageAsync(null);

@@ -58,8 +58,9 @@ public sealed class IndexRelayConnectorWorkerTests
                 db.UpsertImage(new ImageRecord { SourceId = source.Id, Path = Path.Combine(root, file), FileSize = 123,
                     ModifiedUtc = DateTime.UtcNow, IndexedUtc = DateTime.UtcNow, Status = ImageStatus.Active });
             var videos = new VideoRepository(db);
-            var videoPath = Path.Combine(root, "fixture.mp4");
-            File.WriteAllBytes(videoPath, [1, 2, 3]);
+            var videoPath = Path.Combine(root, "blocks.mp4");
+            var videoBytes = RandomNumberGenerator.GetBytes(2 * MediaWire.BlockSize + 257);
+            File.WriteAllBytes(videoPath, videoBytes);
             var video = videos.Upsert(source.Id, videoPath);
             var handlers = new IndexApiHandlers(db, thumbs, videos);
             sourceService = IndexServiceHost.Build(Path.Combine(root, "local-index"), port: 0, bearerToken: "picer-test-token");
@@ -177,11 +178,6 @@ public sealed class IndexRelayConnectorWorkerTests
                 Assert.Equal(original, assembled.ToArray());
                 await secondGateway.ManageMediaLeaseAsync(info.ETag, true, deadline.Token);
                 await Assert.ThrowsAsync<InvalidDataException>(() => secondGateway.OpenMediaRangeAsync(photo.Id, false, info, 0, 1, deadline.Token));
-                var videoPath = Path.Combine(root, "blocks.mp4");
-                var videoBytes = RandomNumberGenerator.GetBytes(2 * MediaWire.BlockSize + 257);
-                await File.WriteAllBytesAsync(videoPath, videoBytes, deadline.Token);
-                var videos = new VideoRepository(db);
-                var video = videos.Upsert(source.Id, videoPath);
                 Assert.Equal(videoPath, (await gateway.GetVideoAsync(video.Id, deadline.Token))?.Path);
                 Assert.Equal(video.Id, Assert.Single((await gateway.ListVideosAsync(source.Id, cancellationToken: deadline.Token)).Items).Id);
                 Assert.Empty((await gateway.ListVideosAsync(long.MaxValue, cancellationToken: deadline.Token)).Items);
