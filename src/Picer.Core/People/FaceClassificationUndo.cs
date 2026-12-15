@@ -1,10 +1,14 @@
 using Microsoft.Data.Sqlite;
 using Picer.Core.Data;
+using System.Text.Json.Serialization;
 
 namespace Picer.Core.People;
 
-public sealed record FaceClassificationChange(long[] FaceIds, string Action, long? PersonId = null);
-public sealed record FaceClassificationState(long FaceId, string ModelVersion, string Rows, long Revision);
+public sealed record FaceClassificationChange(long[] FaceIds, string Action, long? PersonId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedManualPersonId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedSuggestedPersonId = null);
+public sealed record FaceClassificationState(long FaceId, string ModelVersion, string Rows, long Revision,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ConflictResolved = false);
 public sealed record FaceClassificationUndo(FaceClassificationState[] Before, FaceClassificationState[] After, int Changed);
 public sealed record FaceClassificationUndoRequest(string Token);
 public sealed record FaceClassificationChangeResult(int Changed, string? UndoToken, IReadOnlyList<MetadataEdit> Edits);
@@ -22,8 +26,10 @@ public sealed partial class PeopleService
     public FaceClassificationUndo ApplyClassificationChange(FaceClassificationChange change, SqliteTransaction transaction)
     {
         if (change.FaceIds is not { Length: > 0 and <= 5000 } || change.FaceIds.Any(id => id <= 0)
-            || change.Action is not ("ignore" or "move" or "unassign")
-            || (change.Action == "move") != (change.PersonId is > 0))
+            || change.Action is not ("ignore" or "move" or "unassign" or "resolve_conflict")
+            || (change.Action is "move" or "resolve_conflict") != (change.PersonId is > 0)
+            || change.Action == "resolve_conflict" && (change.FaceIds.Length != 1
+                || change.ExpectedManualPersonId is not > 0 || change.ExpectedSuggestedPersonId is not > 0))
             throw new ArgumentException("face_classification_change_invalid");
 
         var ids = change.FaceIds.Distinct().ToArray();
@@ -31,6 +37,10 @@ public sealed partial class PeopleService
         int changed;
         switch (change.Action)
         {
+            case "resolve_conflict":
+                ResolveAssignmentConflict(change, transaction);
+                changed = 1;
+                break;
             case "ignore":
                 changed = IgnoreFacesCore(ids, transaction).Changed;
                 break;
@@ -42,9 +52,9 @@ public sealed partial class PeopleService
                 changed = ids.Length;
                 break;
         }
-        if (change.Action is "move" or "ignore")
+        if (change.Action is "move" or "ignore" or "resolve_conflict")
         {
-            var action = change.Action == "move" ? "assign" : "ignore";
+            var action = change.Action == "ignore" ? "ignore" : "assign";
             foreach (var id in ids)
                 RecordTrainingAction(new(id, change.PersonId, action, DateTime.UtcNow), transaction);
         }
@@ -101,6 +111,7 @@ public sealed partial class PeopleService
                 while (reader.Read()) rejections.Add((reader.GetInt64(0), reader.GetBoolean(1)));
             foreach (var rejection in rejections)
                 database.RecordFacePersonRejection(before.FaceId, rejection.Person, rejection.Rejected, transaction);
+            database.SetFaceConflictResolved(before.FaceId, before.ConflictResolved, transaction);
             InsertCorrection(before.FaceId, null, null, "undo_classification", transaction);
             RecordTrainingAction(new(before.FaceId, null, "undo_classification", DateTime.UtcNow), transaction);
         }
@@ -118,12 +129,14 @@ public sealed partial class PeopleService
                     FROM face_candidate_members WHERE face_id=$face),
                 'rejections',(SELECT json_group_array(json_array(person_id,created_utc))
                     FROM (SELECT person_id,created_utc FROM face_person_rejections WHERE face_id=$face ORDER BY person_id))
-            ), COALESCE((SELECT MAX(id) FROM face_corrections WHERE face_id=$face),0)
+            ), COALESCE((SELECT MAX(id) FROM face_corrections WHERE face_id=$face AND action<>'model_conflict_detected'),0)
             FROM detected_faces WHERE id=$face
             """, faceId, transaction);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidOperationException("face_classification_missing");
-        return new(faceId, reader.GetString(0), reader.GetString(1), reader.GetInt64(2));
+        var state = new FaceClassificationState(faceId, reader.GetString(0), reader.GetString(1), reader.GetInt64(2));
+        reader.Close();
+        return state with { ConflictResolved = database.IsFaceConflictResolved(faceId, transaction) };
     }
 
     private SqliteCommand ClassificationCommand(string sql, long faceId, SqliteTransaction transaction)

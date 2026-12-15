@@ -48,10 +48,13 @@ public sealed record UnassignedFaceRecord(
     float Confidence,
     long? SuggestedPersonId = null,
     string? SuggestedPersonName = null,
-    string? AssignmentState = null);
+    string? AssignmentState = null,
+    long? ManualPersonId = null,
+    string? ManualPersonName = null);
 
 public sealed record FaceEmbeddingRecord(long FaceId, long ImageId, string ModelVersion, long? PersonId,
-    string? AssignmentState, float[] Embedding, float DetectionConfidence = 1, float RelativeArea = 1);
+    string? AssignmentState, float[] Embedding, float DetectionConfidence = 1, float RelativeArea = 1,
+    bool CanReviewManualAssignment = false, bool ConflictResolved = false);
 public sealed record RejectedFaceEmbeddingRecord(long FaceId, long ImageId, string ModelVersion, long PersonId,
     float[] Embedding, float DetectionConfidence = 1, float RelativeArea = 1);
 public sealed record VideoTrainingFaceRecord(long VideoFaceId, long VideoId, long PersonId, string Label,
@@ -65,7 +68,8 @@ public sealed record FacePartitionCounts(int Total, int Ignored, int Named, int 
 }
 public sealed record CandidateClusterDraft(IReadOnlyList<(long FaceId, double Similarity)> Members);
 public sealed record FaceCandidateClusterRecord(long Id, string ModelVersion, IReadOnlyList<UnassignedFaceRecord> Faces);
-public sealed record SuggestedPersonGroupRecord(long PersonId, string PersonName, IReadOnlyList<UnassignedFaceRecord> Faces);
+public sealed record SuggestedPersonGroupRecord(long PersonId, string PersonName, IReadOnlyList<UnassignedFaceRecord> Faces,
+    bool IsAssignmentConflict = false);
 public sealed record ImageFaceRecord(long FaceId, int Ordinal, NormalizedFaceBox Box, float Confidence,
     long? PersonId, string? PersonName, string? AssignmentState);
 public sealed record FaceVectorBackfillSource(long FaceId, long ImageId, string ImagePath, int Ordinal,

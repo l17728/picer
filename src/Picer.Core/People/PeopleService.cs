@@ -375,6 +375,7 @@ public sealed partial class PeopleService(PicerDatabase database)
     {
         using var transaction = database.BeginTransaction();
         VerifyFaceMutationEpoch(expectedEpoch, transaction);
+        if (database.IsFaceConflictResolved(faceId, transaction)) return false;
         using var rejected = database.Command("SELECT 1 FROM face_person_rejections WHERE face_id=$face AND person_id=$person");
         rejected.Parameters.AddWithValue("$face", faceId);
         rejected.Parameters.AddWithValue("$person", personId);

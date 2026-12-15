@@ -124,7 +124,7 @@ public sealed class PeopleClassificationFocusTests
                         new FaceThumbnailService(Path.Combine(root, "thumbs")),
                         new FaceSuggestionEngine(repository, people), new UnknownFaceClusterer(repository), null);
                     await viewModel.RefreshPageCommand.ExecuteAsync(null);
-                    var group = Assert.Single(viewModel.SuggestedPersonGroups);
+                    var group = Assert.Single(viewModel.SuggestedPersonGroups, item => !item.Record.IsAssignmentConflict);
                     viewModel.SelectedSuggestedPersonGroup = group;
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     while (viewModel.DisplayedFaces.Count != 2) await Task.Delay(20, timeout.Token);
@@ -150,6 +150,26 @@ public sealed class PeopleClassificationFocusTests
                     Assert.Equal(person.Id, viewModel.SelectedSuggestedPersonGroup?.Record.PersonId);
                     while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, timeout.Token);
                     Assert.Equal(remaining.FaceId, viewModel.DisplayedFaces[0].FaceId);
+
+                    var manuallyAssigned = Assert.Single(repository.GetPersonFaces(person.Id));
+                    var alternative = people.Create("Alternate fixture");
+                    people.RecordAssignmentConflicts([(manuallyAssigned.FaceId, person.Id, alternative.Id)], expectedEpoch: null);
+                    await viewModel.RefreshPageCommand.ExecuteAsync(null);
+                    var conflictGroup = Assert.Single(viewModel.SuggestedPersonGroups, item => item.Record.IsAssignmentConflict);
+                    Assert.Equal("冲突人脸", conflictGroup.GroupTitle);
+                    Assert.False(conflictGroup.CanConfirmWholeGroup);
+                    viewModel.SelectedSuggestedPersonGroup = conflictGroup;
+                    using var conflictTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, conflictTimeout.Token);
+                    var conflict = Assert.Single(viewModel.DisplayedFaces);
+                    Assert.True(conflict.HasAssignmentConflict);
+                    Assert.False(conflict.IsAutomaticSuggestion);
+                    await viewModel.ConfirmAssignmentConflictAsync(conflict, keepManual: true);
+                    Assert.Empty(viewModel.DisplayedFaces);
+                    Assert.Same(conflictGroup, viewModel.SelectedSuggestedPersonGroup);
+                    await viewModel.UndoFaceClassificationAsync();
+                    while (viewModel.DisplayedFaces.Count != 1) await Task.Delay(20, conflictTimeout.Token);
+                    Assert.Equal(conflict.FaceId, Assert.Single(viewModel.DisplayedFaces).FaceId);
                     completion.SetResult();
                 }
                 catch (Exception exception) { completion.SetException(exception); }

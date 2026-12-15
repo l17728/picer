@@ -652,6 +652,13 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private async void ConfirmAssignmentConflict_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Button { DataContext: UnassignedFaceViewModel face, Tag: string choice })
+            await _mainVm.People.ConfirmAssignmentConflictAsync(face, keepManual: choice == "manual");
+    }
+
     private void RejectSuggestedFace_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement anchor || anchor.DataContext is not UnassignedFaceViewModel face) return;

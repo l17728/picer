@@ -674,8 +674,44 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                 reader.IsDBNull(5) ? null : reader.GetString(5), reader.GetInt32(6),
                 signature.Box, reader.GetFloat(11), personId, group.Name));
         }
-        return groups.Select(pair => new SuggestedPersonGroupRecord(pair.Key, pair.Value.Name, pair.Value.Faces))
-            .Where(group => group.Faces.Count > 0).OrderByDescending(group => group.Faces.Count).ToArray();
+        var suggestions = groups.Select(pair => new SuggestedPersonGroupRecord(pair.Key, pair.Value.Name, pair.Value.Faces))
+            .Where(group => group.Faces.Count > 0).OrderByDescending(group => group.Faces.Count);
+        reader.Close();
+        var conflicts = ReadAssignmentConflictGroup(modelVersion);
+        return conflicts.Faces.Count > 0 ? suggestions.Prepend(conflicts).ToArray() : suggestions.ToArray();
+    }
+
+    private SuggestedPersonGroupRecord ReadAssignmentConflictGroup(string? modelVersion)
+    {
+        using var command = database.Command("""
+            WITH decisions AS (
+                SELECT face_id,MAX(id) AS id FROM face_corrections
+                WHERE action IN ('model_conflict_resolved','model_conflict_reopened') GROUP BY face_id
+            ), conflicts AS (
+                SELECT c.face_id,MAX(c.id) AS id FROM face_corrections c
+                JOIN face_person_assignments a ON a.face_id=c.face_id AND a.state='confirmed'
+                WHERE c.action='model_conflict_detected' AND c.old_person_id=a.person_id AND c.created_utc>=a.updated_utc
+                GROUP BY c.face_id
+            )
+            SELECT f.id,f.image_id,i.path,i.thumb_path,f.ordinal,f.box_x,f.box_y,f.box_width,f.box_height,f.confidence,
+                   manual.id,manual.display_name,suggested.id,suggested.display_name
+            FROM conflicts x JOIN face_corrections c ON c.id=x.id
+            JOIN detected_faces f ON f.id=x.face_id AND f.is_archived=0
+            JOIN images i ON i.id=f.image_id AND i.status='active'
+            JOIN people manual ON manual.id=c.old_person_id JOIN people suggested ON suggested.id=c.new_person_id
+            LEFT JOIN decisions d ON d.face_id=f.id LEFT JOIN face_corrections state ON state.id=d.id
+            WHERE COALESCE(state.action,'')<>'model_conflict_resolved' AND manual.id<>suggested.id
+              AND ($model IS NULL OR f.model_version=$model)
+            ORDER BY c.id DESC
+            """);
+        command.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
+        var faces = new List<UnassignedFaceRecord>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            faces.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetInt32(4), new(reader.GetFloat(5), reader.GetFloat(6), reader.GetFloat(7), reader.GetFloat(8)), reader.GetFloat(9),
+                reader.GetInt64(12), reader.GetString(13), ManualPersonId: reader.GetInt64(10), ManualPersonName: reader.GetString(11)));
+        return new(0, "冲突人脸", faces, IsAssignmentConflict: true);
     }
 
     public IReadOnlyList<UnassignedFaceRecord> GetPersonFaces(long personId, int limit = 500, string? modelVersion = null)
@@ -775,18 +811,24 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                 FROM detected_faces f2
                 JOIN face_person_assignments a2 ON a2.face_id=f2.id AND a2.state='confirmed' AND f2.is_archived=0
                 GROUP BY f2.image_id, f2.ordinal
+            ), conflict_decisions AS (
+                SELECT face_id,MAX(id) AS id FROM face_corrections
+                WHERE action IN ('model_conflict_resolved','model_conflict_reopened') GROUP BY face_id
             )
             SELECT f.id, f.image_id, f.model_version,
                    COALESCE(a.person_id, shared.person_id) AS person_id,
                    CASE WHEN a.state='confirmed' OR shared.person_id IS NOT NULL THEN 'confirmed' ELSE a.state END AS state,
                    f.embedding,
                    i.sha256, i.ahash, i.width, i.height,
-                   f.box_x, f.box_y, f.box_width, f.box_height, f.confidence,COALESCE(owner.owner_key,'local')
+                   f.box_x, f.box_y, f.box_width, f.box_height, f.confidence,COALESCE(owner.owner_key,'local'),
+                   COALESCE(a.state='confirmed',0), COALESCE(decision.action='model_conflict_resolved',0)
             FROM detected_faces f
             JOIN images i ON i.id=f.image_id AND i.status='active'
             LEFT JOIN sync_image_owners owner ON owner.image_id=f.image_id
             LEFT JOIN face_person_assignments a ON a.face_id=f.id
             LEFT JOIN shared_confirmed shared ON shared.image_id=f.image_id AND shared.ordinal=f.ordinal
+            LEFT JOIN conflict_decisions review ON review.face_id=f.id
+            LEFT JOIN face_corrections decision ON decision.id=review.id
             LEFT JOIN face_review_states r ON r.face_id=f.id
             WHERE f.is_archived=0 AND f.embedding IS NOT NULL AND r.face_id IS NULL
               AND ($model IS NULL OR f.model_version=$model)
@@ -810,7 +852,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                 reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetInt64(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4), FromBytes((byte[])reader[5]),
-                reader.GetFloat(14), reader.GetFloat(12) * reader.GetFloat(13)));
+                reader.GetFloat(14), reader.GetFloat(12) * reader.GetFloat(13), reader.GetBoolean(16), reader.GetBoolean(17)));
         }
         return values;
     }

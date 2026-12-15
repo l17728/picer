@@ -25,13 +25,16 @@ public sealed class FaceSuggestionEngine(VisionAnalysisRepository repository, Pe
         var appliedThreshold = cosineThreshold ?? (selectedVersion is null ? null : repository.GetFaceMatchThreshold(selectedVersion)) ?? 0.55;
         var adapter = selectedVersion is null ? null : repository.GetActiveFaceAdapter(selectedVersion, ownerKey);
         var allowedPeople = ReadAllowedPeople(ownerKey);
-        var confirmed = embeddings
+        var reviewedSamples = embeddings
             .Where(face => face.AssignmentState == "confirmed" && face.PersonId is not null)
-            .Select(face => (PersonId: face.PersonId!.Value, Embedding: ApplyAdapter(face.Embedding, adapter)))
+            .ToDictionary(face => face.FaceId, face => (PersonId: face.PersonId!.Value, Embedding: ApplyAdapter(face.Embedding, adapter)));
+        var confirmed = reviewedSamples.Values
             .Concat(selectedVersion is not null
                 ? people.GetConfirmedVideoFaceEmbeddings(selectedVersion, ownerKey).Select(face =>
                     (PersonId: face.PersonId, Embedding: ApplyAdapter(face.Embedding, adapter)))
-                : []);
+                : []).ToArray();
+        var alternateSamples = confirmed.GroupBy(sample => sample.PersonId)
+            .ToDictionary(group => group.Key, group => group.Take(2).Select(sample => sample.Embedding).ToArray());
         var prototypes = confirmed
             .GroupBy(face => face.PersonId)
             .ToDictionary(group => group.Key, group => BuildPrototypes(group.Select(face => face.Embedding)));
@@ -60,26 +63,35 @@ public sealed class FaceSuggestionEngine(VisionAnalysisRepository repository, Pe
             adaptiveThresholds[policy.PersonId] = Math.Max(appliedThreshold, policy.MatchThreshold);
         foreach (var policy in trainedPolicies)
             adaptiveThresholds[policy.PersonId] = Math.Max(adaptiveThresholds.GetValueOrDefault(policy.PersonId, appliedThreshold), policy.Threshold);
-        var candidates = embeddings.Where(face => face.AssignmentState is null or "suggested").ToArray();
+        var candidates = embeddings.Where(face => !face.ConflictResolved &&
+            (face.CanReviewManualAssignment || face.AssignmentState is null or "suggested")).ToArray();
         var suggested = 0;
         var below = 0;
         var lowQualityDeferred = 0;
         var ambiguousDeferred = 0;
         var negativeConflictDeferred = 0;
         var staleSuggestionIds = new List<long>();
+        var conflicts = new List<(long Face, long Manual, long Suggested)>();
+        var considered = 0;
 
         for (var index = 0; index < candidates.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var face = candidates[index];
-            var candidateEmbedding = ApplyAdapter(face.Embedding, adapter);
+            var isManual = face.CanReviewManualAssignment && reviewedSamples.ContainsKey(face.FaceId);
+            if (!isManual) considered++;
+            var candidateEmbedding = isManual ? reviewedSamples[face.FaceId].Embedding : ApplyAdapter(face.Embedding, adapter);
             var matches = prototypes
-                .Select(pair => (PersonId: pair.Key, Score: pair.Value.Max(prototype => Cosine(candidateEmbedding, prototype))))
+                .Select(pair => (PersonId: pair.Key, Score: isManual && pair.Key == face.PersonId
+                    ? pair.Value.Concat(alternateSamples.GetValueOrDefault(pair.Key) ?? [])
+                        .Where(prototype => !ReferenceEquals(prototype, candidateEmbedding))
+                        .Select(prototype => Cosine(candidateEmbedding, prototype)).DefaultIfEmpty(-1).Max()
+                    : pair.Value.Max(prototype => Cosine(candidateEmbedding, prototype))))
                 .OrderByDescending(value => value.Score)
                 .Take(2).ToArray();
             if (matches.Length == 0)
             {
-                below++;
+                if (!isManual) below++;
                 if (face.AssignmentState == "suggested") staleSuggestionIds.Add(face.FaceId);
                 continue;
             }
@@ -92,17 +104,22 @@ public sealed class FaceSuggestionEngine(VisionAnalysisRepository repository, Pe
             var deferred = false;
             if (match.Score < appliedThreshold)
             {
-                below++;
+                if (!isManual) below++;
                 deferred = true;
             }
-            else if (match.Score < requiredThreshold) { lowQualityDeferred++; deferred = true; }
-            else if (match.Score - secondBestScore < 0.025) { ambiguousDeferred++; deferred = true; }
+            else if (match.Score < requiredThreshold) { if (!isManual) lowQualityDeferred++; deferred = true; }
+            else if (match.Score - secondBestScore < 0.025) { if (!isManual) ambiguousDeferred++; deferred = true; }
             else if (match.Score < adaptiveThreshold || match.Score - rejectedSimilarity < 0.03)
-            { negativeConflictDeferred++; deferred = true; }
+            { if (!isManual) negativeConflictDeferred++; deferred = true; }
 
             if (deferred)
             {
                 if (face.AssignmentState == "suggested") staleSuggestionIds.Add(face.FaceId);
+            }
+            else if (isManual)
+            {
+                if (face.PersonId is long assigned && assigned != match.PersonId)
+                    conflicts.Add((face.FaceId, assigned, match.PersonId));
             }
             else if (!(face.AssignmentState == "suggested" && face.PersonId == match.PersonId) &&
                      people.SuggestFace(face.FaceId, match.PersonId, match.Score, expectedEpoch)) suggested++;
@@ -110,8 +127,9 @@ public sealed class FaceSuggestionEngine(VisionAnalysisRepository repository, Pe
                 progress?.Report((index + 1, candidates.Length));
         }
         cancellationToken.ThrowIfCancellationRequested();
+        people.RecordAssignmentConflicts(conflicts, expectedEpoch);
         people.ClearAutomaticSuggestions(staleSuggestionIds, expectedEpoch);
-        return new FaceSuggestionResult(candidates.Length, suggested, below, appliedThreshold,
+        return new FaceSuggestionResult(considered, suggested, below, appliedThreshold,
             lowQualityDeferred, ambiguousDeferred, negativeConflictDeferred,
             prototypes.Count(pair => pair.Value.Count > 1), negativePrototypes.Sum(pair => pair.Value.Count));
     }

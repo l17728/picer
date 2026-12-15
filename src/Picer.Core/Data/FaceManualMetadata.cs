@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Picer.Core.Gateway;
 using Picer.Core.Identity;
@@ -6,7 +7,8 @@ using Picer.Core.People;
 
 namespace Picer.Core.Data;
 
-public sealed record FaceManualState(long? PersonId,string State,string ModelVersion);
+public sealed record FaceManualState(long? PersonId,string State,string ModelVersion,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConflictResolved = null);
 
 public sealed partial class PicerDatabase
 {
@@ -49,7 +51,7 @@ public sealed partial class PicerDatabase
         try
         {
             using var document=JsonDocument.Parse(value);var root=document.RootElement;
-            if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count()!=3 ||
+            if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count() is < 3 or > 4 ||
                 !root.TryGetProperty("PersonId",out var person) || !root.TryGetProperty("State",out var state) ||
                 !root.TryGetProperty("ModelVersion",out var model) || state.ValueKind!=JsonValueKind.String || model.ValueKind!=JsonValueKind.String)
                 throw new ArgumentException("invalid_face_manual_state");
@@ -61,7 +63,11 @@ public sealed partial class PicerDatabase
             }
             if(status is not ("confirmed" or "ignored" or "unassigned") || (status=="confirmed")!=(personId is not null) ||
                 string.IsNullOrWhiteSpace(version) || version.Length>256) throw new ArgumentException("invalid_face_manual_state");
-            return new(personId,status,version);
+            var resolved = root.TryGetProperty("ConflictResolved", out var flag);
+            if (resolved && (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || root.EnumerateObject().Count() != 4)
+                || !resolved && root.EnumerateObject().Count() != 3)
+                throw new ArgumentException("invalid_face_manual_state");
+            return new(personId,status,version,resolved ? flag.GetBoolean() : null);
         }
         catch(JsonException) { throw new ArgumentException("invalid_face_manual_state"); }
     }
@@ -81,7 +87,32 @@ public sealed partial class PicerDatabase
             var confirmed=!ignored&&!row.IsDBNull(2)&&row.GetString(2)=="confirmed";
             state=new(confirmed?row.GetInt64(1):null,ignored?"ignored":confirmed?"confirmed":"unassigned",row.GetString(0));
         }
-        RecordMetadataEdit("face-state",faceId,"state",JsonSerializer.Serialize(state),transaction);
+        RecordMetadataEdit("face-state",faceId,"state",JsonSerializer.Serialize(state with
+        { ConflictResolved = GetFaceConflictResolution(faceId, transaction) }),transaction);
+    }
+
+    internal bool IsFaceConflictResolved(long faceId, SqliteTransaction transaction) => GetFaceConflictResolution(faceId, transaction) == true;
+
+    private bool? GetFaceConflictResolution(long faceId, SqliteTransaction transaction)
+    {
+        using var query = Command("""
+            SELECT action FROM face_corrections WHERE face_id=$face
+            AND action IN ('model_conflict_resolved','model_conflict_reopened') ORDER BY id DESC LIMIT 1
+            """);
+        query.Transaction = transaction;
+        query.Parameters.AddWithValue("$face", faceId);
+        return query.ExecuteScalar() is string action ? action == PeopleService.ConflictResolved : null;
+    }
+
+    internal void SetFaceConflictResolved(long faceId, bool resolved, SqliteTransaction transaction)
+    {
+        if (resolved == IsFaceConflictResolved(faceId, transaction)) return;
+        using var command = Command("INSERT INTO face_corrections(face_id,action,created_utc) VALUES($face,$action,$now)");
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$face", faceId);
+        command.Parameters.AddWithValue("$action", resolved ? PeopleService.ConflictResolved : PeopleService.ConflictReopened);
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
     }
 
     private MetadataEdit? GetFaceManualEdit(long faceId,SqliteTransaction? transaction)
@@ -124,5 +155,6 @@ public sealed partial class PicerDatabase
         command.Transaction=transaction;command.Parameters.AddWithValue("$face",edit.EntityId);
         command.Parameters.AddWithValue("$person",(object?)state.PersonId??DBNull.Value);command.Parameters.AddWithValue("$now",edit.UpdatedUtc);
         command.ExecuteNonQuery();
+        if (state.ConflictResolved is bool resolved) SetFaceConflictResolved(edit.EntityId, resolved, transaction);
     }
 }

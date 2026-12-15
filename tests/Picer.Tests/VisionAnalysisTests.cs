@@ -774,6 +774,60 @@ public sealed class VisionAnalysisTests : IDisposable
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FaceAssignmentConflictKeepsManualOwnerUntilReviewedAndDoesNotRecur(bool keepManual)
+    {
+        const string model = "insightface-arcface";
+        var people = new PeopleService(_database);
+        var repository = new VisionAnalysisRepository(_database);
+        var manual = people.Create("人工人物");
+        var suggested = people.Create("模型人物");
+        var face = Insert(1, manual.Id, [1f, 0f]);
+        _ = Insert(2, manual.Id, [0f, 1f]);
+        _ = Insert(3, suggested.Id, [0.99f, 0.01f]);
+        _ = Insert(4, suggested.Id, [0.98f, 0.02f]);
+        var matcher = new FaceSuggestionEngine(repository, people);
+
+        matcher.Suggest(.85, modelVersion: model);
+        var group = Assert.Single(repository.GetSuggestedPersonGroups(model), item => item.IsAssignmentConflict);
+        var pending = Assert.Single(group.Faces);
+        Assert.Equal(face, pending.FaceId);
+        Assert.Equal(manual.Id, pending.ManualPersonId);
+        Assert.Equal(suggested.Id, pending.SuggestedPersonId);
+        Assert.Contains(repository.GetPersonFaces(manual.Id), item => item.FaceId == face);
+
+        var choice = keepManual ? manual.Id : suggested.Id;
+        var change = new FaceClassificationChange([face], "resolve_conflict", choice, manual.Id, suggested.Id);
+        Assert.Throws<InvalidOperationException>(() => people.ApplyClassificationChange(change with { ExpectedSuggestedPersonId = manual.Id }));
+        var receipt = people.ApplyClassificationChange(change);
+        matcher.Suggest(.85, modelVersion: model);
+        Assert.DoesNotContain(repository.GetSuggestedPersonGroups(model).SelectMany(item => item.Faces), item => item.FaceId == face);
+        Assert.Contains(repository.GetPersonFaces(choice), item => item.FaceId == face);
+        var edit = Assert.Single(_database.GetPendingMetadataEdits(), item => item.Kind == "face-state" && item.EntityId == face);
+        Assert.True(PicerDatabase.ParseFaceManualState(edit.Value).ConflictResolved);
+
+        people.UndoClassificationChange(receipt);
+        Assert.Contains(repository.GetSuggestedPersonGroups(model).SelectMany(item => item.Faces), item => item.FaceId == face);
+        Assert.Contains(repository.GetPersonFaces(manual.Id), item => item.FaceId == face);
+
+        long Insert(int index, long person, float[] floats)
+        {
+            var image = _database.UpsertImage(new ImageRecord
+            {
+                SourceId = _image.SourceId, Path = Path.Combine(_root, $"conflict-{index}.jpg"),
+                Sha256 = new string((char)('a' + index), 64), FileSize = index,
+                Width = 100, Height = 100, ModifiedUtc = DateTime.UtcNow, IndexedUtc = DateTime.UtcNow
+            });
+            var vector = new byte[floats.Length * sizeof(float)];
+            Buffer.BlockCopy(floats, 0, vector, 0, vector.Length);
+            _database.UpsertMirroredFace(new(100 + index, image.Id, model, 0, 0, 0, .7, .7, .99, null, vector, DateTime.UtcNow.ToString("O")));
+            people.ConfirmFace(100 + index, person);
+            return 100 + index;
+        }
+    }
+
     [Fact]
     public async Task SuggestionsRemainPendingUntilConfirmedAndPersonFilterFindsOnlyConfirmedPhotos()
     {

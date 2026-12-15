@@ -873,8 +873,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var keepPending = loadFaces && displayedKind == DisplayedFaceCollectionKind.Unassigned;
         var selectedCluster = SelectedCandidateCluster;
         var selectedSuggestedGroup = SelectedSuggestedPersonGroup;
+        var suggestedGroups = snapshot.SuggestedGroups.Any(group => group.IsAssignmentConflict)
+            ? snapshot.SuggestedGroups
+            : snapshot.SuggestedGroups.Prepend(new SuggestedPersonGroupRecord(0, "冲突人脸", [], IsAssignmentConflict: true)).ToArray();
         var snapshotCluster = snapshot.Clusters.FirstOrDefault(value => value.Id == selectedCluster?.Record.Id);
-        var snapshotGroup = snapshot.SuggestedGroups.FirstOrDefault(value => value.PersonId == selectedSuggestedGroup?.Record.PersonId);
+        var snapshotGroup = suggestedGroups.FirstOrDefault(value => value.PersonId == selectedSuggestedGroup?.Record.PersonId);
         var keepCluster = loadFaces && displayedKind == DisplayedFaceCollectionKind.CandidateCluster
             && selectedCluster is not null && SameFaces(selectedCluster.Faces, snapshotCluster?.Faces);
         var keepGroup = loadFaces && displayedKind == DisplayedFaceCollectionKind.SuggestedGroup
@@ -930,7 +933,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 SuggestedPersonGroups.Remove(item);
         }
         else SuggestedPersonGroups.Clear();
-        foreach (var group in snapshot.SuggestedGroups)
+        foreach (var group in suggestedGroups)
         {
             if (keepGroup && group.PersonId == selectedSuggestedGroup!.Record.PersonId) continue;
             SuggestedPersonGroups.Add(new SuggestedPersonGroupViewModel(group));
@@ -2035,6 +2038,30 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     public async Task MoveFaceToPersonAsync(UnassignedFaceViewModel face, PersonSummary person)
         => await MoveFacesToPersonAsync([face], person);
 
+    public async Task ConfirmAssignmentConflictAsync(UnassignedFaceViewModel face, bool keepManual)
+    {
+        if (face.Record.ManualPersonId is not long manual || face.Record.SuggestedPersonId is not long suggested
+            || face.IsResolvingConflict) return;
+        face.IsResolvingConflict = true;
+        try
+        {
+            if (await TryApplyReversibleClassificationAsync(new([face.FaceId], "resolve_conflict", keepManual ? manual : suggested,
+                ExpectedManualPersonId: manual, ExpectedSuggestedPersonId: suggested)) is not > 0)
+            {
+                StatusText = "当前索引服务尚不支持冲突复核";
+                return;
+            }
+            RemoveFacesFromCurrentView([face.FaceId]);
+            StatusText = "已锁定人工标注，可按 Ctrl+Z 撤销";
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"Face conflict resolution failed; errorType={exception.GetType().Name}");
+            StatusText = "未能确认冲突人脸，请刷新后重试";
+        }
+        finally { face.IsResolvingConflict = false; }
+    }
+
     public async Task ConfirmAutomaticSuggestionAsync(UnassignedFaceViewModel face)
     {
         if (face.Record.SuggestedPersonId is not long personId)
@@ -2657,7 +2684,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         DisplayedFaces.Clear();
         SetOtherCollectionSelectionsToNull(clearPerson: true, clearCandidate: true, clearSuggested: false);
         DisplayedCollectionKind = DisplayedFaceCollectionKind.SuggestedGroup;
-        DisplayedFacesTitle = $"推荐为 {value.Record.PersonName} · 正在加载…";
+        DisplayedFacesTitle = $"{value.GroupTitle} · 正在加载…";
         var cancellation = _collectionLoadCancellation = new CancellationTokenSource();
         LoadSuggestedPersonGroupAsync(value, cancellation.Token).Forget();
     }
@@ -2667,14 +2694,15 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         try
         {
             var faces = await LoadOrderedFacesAsync(_ => group.Faces, cancellationToken);
-            var items = await BuildBurstAwareFaceItemsAsync(faces, cancellationToken);
+            var items = group.Record.IsAssignmentConflict ? faces.Select(CreateFaceItem).ToArray()
+                : await BuildBurstAwareFaceItemsAsync(faces, cancellationToken);
             await UiWork.AddInBatchesAsync(items, item =>
             {
                 DisplayedFaces.Add(item);
                 QueueDisplayedFaceThumbnail(item, cancellationToken);
-                DisplayedFacesTitle = $"推荐为 {group.Record.PersonName} · {DisplayedFaces.Count}/{items.Count}";
+                DisplayedFacesTitle = $"{group.GroupTitle} · {DisplayedFaces.Count}/{items.Count}";
             }, cancellationToken, batchSize: 30);
-            DisplayedFacesTitle = $"推荐为 {group.Record.PersonName}（{DisplayedFaces.Count}）";
+            DisplayedFacesTitle = $"{group.GroupTitle}（{DisplayedFaces.Count}）";
         }
         catch (OperationCanceledException) { }
     }
@@ -2683,6 +2711,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private async Task ConfirmSuggestedPersonGroupAsync()
     {
         if (SelectedSuggestedPersonGroup is not { } group) { StatusText = "请先选择一个待确认推荐组"; return; }
+        if (group.Record.IsAssignmentConflict) { StatusText = "请在每张冲突人脸上选择要保留的标注"; return; }
         var faceIds = group.Faces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
         StatusText = $"正在确认推荐组“{group.Record.PersonName}”的 {faceIds.Length} 张人脸…";
@@ -3020,7 +3049,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         foreach (var group in SuggestedPersonGroups.ToArray())
         {
             group.RemoveFaces(ids);
-            if (group.FaceCount > 0 || ReferenceEquals(SelectedSuggestedPersonGroup, group)) continue;
+            if (group.Record.IsAssignmentConflict || group.FaceCount > 0 || ReferenceEquals(SelectedSuggestedPersonGroup, group)) continue;
             SuggestedPersonGroups.Remove(group);
         }
         if (SelectedDisplayedFace is not null && ids.Contains(SelectedDisplayedFace.FaceId)) SelectedDisplayedFace = null;
@@ -3029,7 +3058,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             DisplayedFaceCollectionKind.NamedPerson => $"{SelectedPerson?.DisplayName ?? "人物"} · {DisplayedFaces.Count} 张人脸 · {CurrentClassificationModelLabel()}",
             DisplayedFaceCollectionKind.CandidateCluster => $"候选人物 · {DisplayedFaces.Count} 张人脸",
             DisplayedFaceCollectionKind.SuggestedGroup => SelectedSuggestedPersonGroup is { } group
-                ? $"推荐为 {group.Record.PersonName}（{DisplayedFaces.Count}）"
+                ? $"{group.GroupTitle}（{DisplayedFaces.Count}）"
                 : "待确认推荐组已处理完毕",
             DisplayedFaceCollectionKind.Unassigned => $"待分类人脸（{DisplayedFaces.Count}）",
             DisplayedFaceCollectionKind.Ignored => $"不分类（{DisplayedFaces.Count}）",
@@ -3220,7 +3249,9 @@ public sealed partial class SuggestedPersonGroupViewModel(SuggestedPersonGroupRe
     private readonly List<UnassignedFaceRecord> _faces = record.Faces.ToList();
     public IReadOnlyList<UnassignedFaceRecord> Faces => _faces;
     public int FaceCount => _faces.Count;
-    public string Summary => $"{Record.PersonName} · {FaceCount} 张高相似待确认";
+    public string GroupTitle => Record.IsAssignmentConflict ? Record.PersonName : $"推荐为 {Record.PersonName}";
+    public bool CanConfirmWholeGroup => !Record.IsAssignmentConflict;
+    public string Summary => Record.IsAssignmentConflict ? $"冲突人脸 · {FaceCount} 张" : $"{Record.PersonName} · {FaceCount} 张高相似待确认";
 
     public void RemoveFaces(IReadOnlySet<long> faceIds)
     {
@@ -3243,6 +3274,7 @@ public partial class UnassignedFaceViewModel(UnassignedFaceRecord record, string
     public float Confidence => Record.Confidence;
     public string SuggestedText => Record.AssignmentState switch
     {
+        _ when HasAssignmentConflict => "",
         "confirmed" when Record.SuggestedPersonName is not null => $"已归类：{Record.SuggestedPersonName}",
         "suggested" when Record.SuggestedPersonName is not null => $"可能是：{Record.SuggestedPersonName}",
         _ => "未归类"
@@ -3284,6 +3316,14 @@ public partial class UnassignedFaceViewModel(UnassignedFaceRecord record, string
     [ObservableProperty]
     private bool _isThumbnailLoading;
     public bool HasThumbnail => FaceThumbnailBitmap is not null || !string.IsNullOrWhiteSpace(FaceThumbnailPath);
+
+    public bool HasAssignmentConflict => Record.ManualPersonId.HasValue;
+    public string ManualConflictLabel => $"人工 · {Record.ManualPersonName}";
+    public string ModelConflictLabel => $"模型 · {Record.SuggestedPersonName}";
+    public bool CanResolveConflict => !IsResolvingConflict;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanResolveConflict))]
+    private bool _isResolvingConflict;
 
     [ObservableProperty]
     private bool _isAutomaticSuggestion = string.Equals(record.AssignmentState, "suggested", StringComparison.Ordinal);

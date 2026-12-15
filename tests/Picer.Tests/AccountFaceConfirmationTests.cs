@@ -124,6 +124,33 @@ public sealed class AccountFaceConfirmationTests
             restored.EnsureSuccessStatusCode();
             using (var database = new PicerDatabase(databasePath))
                 Assert.Equal(confirmed.Person.Id, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+
+            long suggestedPerson;
+            using (var database = new PicerDatabase(databasePath))
+            {
+                var service = new PeopleService(database);
+                suggestedPerson = service.Create("另一人物").Id;
+                service.RecordAssignmentConflicts([(1, confirmed.Person.Id, suggestedPerson)], epoch);
+            }
+            var snapshot = await reader.SpaceClient.GetFromJsonAsync<GatewayPeopleBrowseSnapshot>(
+                "api/gateway/v1/people?view=summary&modelVersion=fixture-model", token);
+            var conflictingFace = Assert.Single(Assert.Single(snapshot!.SuggestedGroups).Faces);
+            Assert.Equal(confirmed.Person.Id, conflictingFace.ManualPersonId);
+            Assert.Equal(suggestedPerson, conflictingFace.SuggestedPersonId);
+            var resolve = new FaceClassificationChange([1], "resolve_conflict", suggestedPerson, confirmed.Person.Id, suggestedPerson);
+            using var resolution = await PostClassificationAsync(editor, "classify", resolve);
+            resolution.EnsureSuccessStatusCode();
+            var resolutionResult = await resolution.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.NotNull(resolutionResult?.UndoToken);
+            Assert.True(PicerDatabase.ParseFaceManualState(Assert.Single(resolutionResult!.Edits, edit => edit.Kind == "face-state").Value).ConflictResolved);
+            var resolvedSnapshot = await reader.SpaceClient.GetFromJsonAsync<GatewayPeopleBrowseSnapshot>(
+                "api/gateway/v1/people?view=summary&modelVersion=fixture-model", token);
+            Assert.Empty(resolvedSnapshot!.SuggestedGroups);
+            using var conflictUndo = await PostClassificationAsync(editor, "undo-classification", new FaceClassificationUndoRequest(resolutionResult.UndoToken));
+            conflictUndo.EnsureSuccessStatusCode();
+            var reopened = await reader.SpaceClient.GetFromJsonAsync<GatewayPeopleBrowseSnapshot>(
+                "api/gateway/v1/people?view=summary&modelVersion=fixture-model", token);
+            Assert.Equal(confirmed.Person.Id, Assert.Single(Assert.Single(reopened!.SuggestedGroups).Faces).ManualPersonId);
         }
         finally
         {
