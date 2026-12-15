@@ -104,7 +104,14 @@ internal static class ClassificationV2Endpoints
         });
         var worker = new ClassificationWorker(database.OpenIndependentConnection, model,
             isolatedSpace ? authorization ?? new(_ => false, (_, _) => throw new UnauthorizedAccessException()) : null);
-        app.Lifetime.ApplicationStarted.Register(() => _ = RunAsync());
+        // Keep the existing load unless the deployment opts into parallel model calls.
+        var configuredConcurrency = Environment.GetEnvironmentVariable("PICER_CLASSIFICATION_CONCURRENCY");
+        var concurrency = int.TryParse(configuredConcurrency, out var value) ? Math.Clamp(value, 1, 4) : 1;
+        app.Lifetime.ApplicationStarted.Register(() =>
+        {
+            for (var lane = 0; lane < concurrency; lane++)
+                _ = RunAsync();
+        });
         async Task RunAsync()
         {
             var stop = app.Lifetime.ApplicationStopping;

@@ -498,12 +498,19 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     [Fact]
     public void PauseCancelAndBudgetAreDurable()
     {
-        Add("a.jpg"); Add("b.jpg"); _repo.Configure(Config with { MaximumCalls = 1 });
+        Add("a.jpg"); Add("b.jpg"); Add("c.jpg"); _repo.Configure(Config with { MaximumCalls = 1 });
+        var limited = new ClassificationRepository(_db, enforceCallBudget: true);
         var plan = _repo.Plan(Request(), _repo.Configuration()!); var job = _repo.Start(plan.Id, Request());
-        _repo.Control(job.Id, "pause"); Assert.Null(_repo.Claim());
-        _repo.Control(job.Id, "resume"); var lease = _repo.Claim()!;
-        _repo.Publish(lease, Result(lease)); Assert.Null(_repo.Claim());
-        Assert.Equal("paused_budget", _repo.Job(job.Id).State);
+        limited.Control(job.Id, "pause"); Assert.Null(limited.Claim());
+        limited.Control(job.Id, "resume"); var lease = limited.Claim()!;
+        limited.Publish(lease, Result(lease)); Assert.Null(limited.Claim());
+        Assert.Equal("paused_budget", limited.Job(job.Id).State);
+        var unlimited = new ClassificationRepository(_db, enforceCallBudget: false);
+        Assert.True(unlimited.HasRunnableWork());
+        var next = Assert.IsType<ClassificationLease>(unlimited.Claim());
+        Assert.True(unlimited.Publish(next, Result(next)));
+        Assert.Equal(2, unlimited.Job(job.Id).UsedCalls);
+        Assert.Equal(0, unlimited.Job(job.Id).MaximumCalls);
         _repo.Control(job.Id, "cancel"); Assert.Equal("cancelled", _repo.Job(job.Id).State);
     }
 

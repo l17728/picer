@@ -9,8 +9,10 @@ using Picer.Core.Models;
 namespace Picer.Core.Classification;
 
 /// <summary>One connection per operation. Read methods never seed, repair, or publish data.</summary>
-public sealed partial class ClassificationRepository(PicerDatabase database)
+public sealed partial class ClassificationRepository(PicerDatabase database, bool? enforceCallBudget = null)
 {
+    private readonly bool _enforceCallBudget = enforceCallBudget ??
+        Environment.GetEnvironmentVariable("PICER_CLASSIFICATION_ENFORCE_CALL_BUDGET") == "1";
     private SqliteTransaction? _transaction;
     public static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     internal static string Encode<T>(T value) => JsonSerializer.Serialize(value, Json);

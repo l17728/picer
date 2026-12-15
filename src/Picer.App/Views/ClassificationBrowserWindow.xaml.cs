@@ -261,8 +261,10 @@ public partial class ClassificationBrowserWindow : Window
     private void ShowJob(ClassificationJob? job)
     {
         _job = job;
-        JobStatus.Text = job is null ? "暂无分类任务" : $"最近任务：成功 {job.Succeeded}，失败或已过期 {job.Failed}，排队 {job.Pending}，处理中 {job.Running}，已用调用 {job.UsedCalls}/{job.MaximumCalls}";
-        RetryFailed.IsEnabled = !_retrying && job is { Failed: > 0, State: "running" or "queued" or "partial_failed" } && job.UsedCalls < job.MaximumCalls;
+        var calls = job is null ? "" : job.MaximumCalls == 0 ? $"{job.UsedCalls}（不限）" : $"{job.UsedCalls}/{job.MaximumCalls}";
+        JobStatus.Text = job is null ? "暂无分类任务" : $"最近任务：成功 {job.Succeeded}，失败或已过期 {job.Failed}，排队 {job.Pending}，处理中 {job.Running}，已用调用 {calls}";
+        RetryFailed.IsEnabled = !_retrying && job is { Failed: > 0, State: "running" or "queued" or "partial_failed" }
+            && (job.MaximumCalls == 0 || job.UsedCalls < job.MaximumCalls);
     }
     private async void RetryFailed_Click(object sender, RoutedEventArgs e)
     {

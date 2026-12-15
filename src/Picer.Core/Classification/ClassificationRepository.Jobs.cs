@@ -3,9 +3,10 @@ namespace Picer.Core.Classification;
 public sealed partial class ClassificationRepository
 {
     public bool HasRunnableWork() => Scalar("""
-        SELECT CASE WHEN EXISTS(SELECT 1 FROM classification_v2_jobs WHERE state IN ('queued','running'))
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM classification_v2_jobs WHERE state IN ('queued','running')
+            OR ($limited=0 AND state='paused_budget'))
           OR EXISTS(SELECT 1 FROM classification_v2_cluster_tasks WHERE state IN ('pending','leased')) THEN 1 ELSE 0 END
-        """) == "1";
+        """, ("$limited", _enforceCallBudget)) == "1";
     public ClassificationJob Start(string planId, string requestId, string? actor = null)
     {
         ValidateRequestId(requestId);
@@ -57,7 +58,7 @@ public sealed partial class ClassificationRepository
             """, ("$id", id));
         using var r = command.ExecuteReader();
         if (!r.Read()) throw new ArgumentException("classification_job_missing");
-        return new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetInt32(8));
+        return new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), _enforceCallBudget ? r.GetInt32(8) : 0);
     }
 
     public ClassificationJob? LatestJob()
@@ -71,7 +72,7 @@ public sealed partial class ClassificationRepository
         if (operation is "recheck-saturated" or "recheck-conditions" or "recheck-empty")
         {
             var current = Job(id);
-            if (current.State is not ("running" or "queued") || current.UsedCalls >= current.MaximumCalls)
+            if (current.State is not ("running" or "queued") || _enforceCallBudget && current.UsedCalls >= current.MaximumCalls)
                 throw new InvalidOperationException("classification_job_not_retryable");
             var images = new List<long>();
             using (var query = Sql("""
@@ -106,7 +107,7 @@ public sealed partial class ClassificationRepository
             var config = Configuration();
             if (config is null || !config.Enabled || Encode(config) != Scalar("SELECT config FROM classification_v2_jobs WHERE id=$id", ("$id", id)))
                 throw new InvalidOperationException("classification_configuration_changed");
-            if (job.UsedCalls >= job.MaximumCalls) throw new InvalidOperationException("classification_budget_exhausted");
+            if (_enforceCallBudget && job.UsedCalls >= job.MaximumCalls) throw new InvalidOperationException("classification_budget_exhausted");
         }
         if (operation == "retry-failed")
         {
@@ -124,6 +125,8 @@ public sealed partial class ClassificationRepository
 
     public ClassificationLease? Claim() => Write(() =>
     {
+        if (!_enforceCallBudget)
+            Execute("UPDATE classification_v2_jobs SET state='queued',updated_utc=$now WHERE state='paused_budget'", ("$now", Now));
         Execute("UPDATE classification_v2_items SET state='pending',lease=NULL,lease_until=NULL WHERE state='leased' AND lease_until<$now", ("$now", Now));
         Execute("""
             UPDATE classification_v2_items SET state=(SELECT CASE WHEN outcome='analyzed_unclassified' THEN 'analyzed_unclassified' ELSE 'succeeded' END FROM classification_v2_work WHERE image_id=classification_v2_items.image_id)
@@ -137,7 +140,8 @@ public sealed partial class ClassificationRepository
             foreach (var candidate in candidates)
                 Execute("UPDATE classification_v2_items SET state='pending' WHERE job_id=$job AND image_id=$image AND NOT EXISTS(SELECT 1 FROM classification_v2_items WHERE image_id=$image AND state IN ('pending','leased'))", ("$job", candidate.Job), ("$image", candidate.Image));
         }
-        Execute("UPDATE classification_v2_jobs SET state='paused_budget',updated_utc=$now WHERE state IN ('running','queued') AND used>=budget", ("$now", Now));
+        if (_enforceCallBudget)
+            Execute("UPDATE classification_v2_jobs SET state='paused_budget',updated_utc=$now WHERE state IN ('running','queued') AND used>=budget", ("$now", Now));
         Execute("UPDATE classification_v2_items SET state='waiting' WHERE state='pending' AND job_id IN (SELECT id FROM classification_v2_jobs WHERE state='paused_budget')");
         FinishJobs();
         using var select = Sql("""
@@ -146,13 +150,13 @@ public sealed partial class ClassificationRepository
             FROM classification_v2_items i
             JOIN classification_v2_jobs j ON j.id=i.job_id
             LEFT JOIN classification_v2_work w ON w.image_id=i.image_id
-            WHERE j.state IN ('queued','running') AND i.state='pending' AND j.used<j.budget
+            WHERE j.state IN ('queued','running') AND i.state='pending' AND ($limited=0 OR j.used<j.budget)
               AND (w.retry_after IS NULL OR w.retry_after<=$now OR w.attempt_fingerprint<>i.fingerprint)
             ORDER BY i.image_id IN (
                 SELECT r.image_id FROM classification_v2_jobs p JOIN classification_v2_items r ON r.job_id=p.id
                 WHERE p.plan_id LIKE 'representatives:%' AND p.state IN ('queued','running') AND r.state IN ('pending','waiting')
             ) DESC,j.created_utc,i.image_id LIMIT 1
-            """, ("$now", Now));
+            """, ("$now", Now), ("$limited", _enforceCallBudget));
         string job; long image; string fingerprint; ClassificationInput input; string config; string? previousError; int callNumber; int previousAttempts;
         using (var r = select.ExecuteReader())
         {
