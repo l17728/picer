@@ -257,10 +257,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Video.SetIdentityChangedCallback(People.RefreshSharedIdentityAsync);
         Semantic = new SemanticViewModel(db, () =>
         {
-            _services.QueueImmediateRemoteSync("标签与相册提交");
             LoadTags();
             _ = ApplySearchAndFilterAsync();
-            _ = LoadDirectoryTreeAsync();
+            _ = RefreshSemanticDirectoryAsync();
         }, _services);
         SelectedImages.CollectionChanged += (_, _) => Semantic.SetSelection(SelectedImages.Where(image => !image.IsVideo).Select(image => image.Record.Id));
         DirectoryImagesView = (ListCollectionView)CollectionViewSource.GetDefaultView(DirectoryImages);
@@ -276,6 +275,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _ = ApplySearchAndFilterAsync();
         };
 
+    }
+
+    private async Task RefreshSemanticDirectoryAsync()
+    {
+        try
+        {
+            if (_services.ServiceMode && _services.SyncClient is { } syncClient)
+                await syncClient.PushMetadataEditsAsync(_db);
+            else
+                _services.QueueImmediateRemoteSync("标签与相册提交");
+            await LoadDirectoryTreeAsync();
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Warn("标签与相册刷新待重试，错误类型=" + exception.GetType().Name);
+            if (_services.ServiceMode)
+            {
+                _services.QueueImmediateRemoteSync("重试标签与相册同步");
+            }
+        }
     }
 
     private bool _loadingInitialSources;

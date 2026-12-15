@@ -37,6 +37,20 @@ public sealed partial class ClassificationRepository
                 JOIN face_person_assignments a ON a.face_id=f.id AND a.state='confirmed'
                 JOIN people p ON p.id=a.person_id WHERE f.is_archived=0 AND length(trim(p.display_name))>0
                 """);
+            var userTags = new List<ClassificationLabel>();
+            using (var tags = Sql("SELECT id,name FROM tags WHERE length(trim(name))>0 ORDER BY id"))
+            using (var reader = tags.ExecuteReader())
+                while (reader.Read()) userTags.Add(new("user.tag." + reader.GetInt64(0).ToString(CultureInfo.InvariantCulture),
+                    "subject", reader.GetString(1), "来自标签与相册中的已保存标签", "仅显示已绑定此标签的照片", []));
+            if (userTags.Count > 0)
+                taxonomy = taxonomy with
+                {
+                    Labels = taxonomy.Labels.Append(new("nav.user_tags", "subject", "用户标签", "标签与相册中的已保存标签", "", [], Assignable: false))
+                        .Concat(userTags).ToArray(),
+                    Edges = taxonomy.Edges.Append(new("nav.subject", "nav.user_tags", TaxonomyEdgeKind.Browse))
+                        .Concat(userTags.Select(tag => new ClassificationEdge("nav.user_tags", tag.Id, TaxonomyEdgeKind.Browse))).ToArray()
+                };
+            var taggedPhotos = ReadLabelSets("SELECT image_id,'user.tag.'||tag_id FROM image_tags");
             var graph = new ClassificationTaxonomy(taxonomy.Labels, taxonomy.Edges);
             var filter = new CompiledClassificationFilter(graph, request.Filter);
             var config = Configuration() ?? new(false, "unconfigured", "local", false);
@@ -96,12 +110,14 @@ public sealed partial class ClassificationRepository
                 // A confirmed, non-archived face proves presence, never a relationship, event or identity label.
                 var evidenceLabels = Valid(context.Input.People.Count > 0 ? new HashSet<string> { "subject.people" } : null);
                 evidenceLabels.UnionWith(Valid(namedAssignments.GetValueOrDefault(id)));
+                var userLabels = Valid(taggedPhotos.GetValueOrDefault(id));
                 var excluded = Valid(rejected.GetValueOrDefault(id));
                 var conflicts = manual.Concat(Valid(restored.GetValueOrDefault(id))).Where(excluded.Contains).ToHashSet(StringComparer.Ordinal);
                 manual.ExceptWith(conflicts);
                 machine.ExceptWith(excluded); historic.ExceptWith(excluded);
                 historicSuggestions.ExceptWith(excluded); evidenceLabels.ExceptWith(excluded);
                 if (excluded.Contains("subject.people")) evidenceLabels.Clear();
+                evidenceLabels.UnionWith(userLabels);
                 if (conflicts.Count > 0) state = "conflict_pending";
                 if (manual.Count > 0) confirmedCount++;
                 if (machine.Count > 0) suggestedCount++;
@@ -121,7 +137,7 @@ public sealed partial class ClassificationRepository
             }
             var counts = CountLabels(graph, photos);
             var proposalRevision = Scalar("SELECT group_concat(id||':'||revision,',') FROM (SELECT id,revision FROM classification_v2_proposals ORDER BY id)");
-            var snapshot = Digest(Encode(new { Epoch, Taxonomy = taxonomy.Revision, NamedPeople = namedPeople, Fingerprints = fingerprints, Photos = photos, Proposals = proposalRevision }));
+            var snapshot = Digest(Encode(new { Epoch, Taxonomy = taxonomy.Revision, NamedPeople = namedPeople, UserTags = userTags, Fingerprints = fingerprints, Photos = photos, Proposals = proposalRevision }));
             if (request.Snapshot is not null && request.Snapshot != snapshot) throw new InvalidOperationException("classification_snapshot_stale");
             long after = 0;
             if (request.Cursor is not null)

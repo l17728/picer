@@ -101,14 +101,16 @@ public partial class SemanticViewModel : ObservableObject
                 foreach (var name in new Picer.Core.Vision.CloudVisionRepository(reader).GetSuggestedTags(imageId)
                              .Where(name => local.All(existing => !string.Equals(existing.TagName, name, StringComparison.OrdinalIgnoreCase))))
                     local.Add(new SuggestedTag(name, Confidence.Medium));
-                return local;
+                var excluded = SemanticEngine.GetExcludedSuggestionNames(reader, imageId);
+                return local.Where(suggestion => !excluded.Contains(suggestion.TagName)).ToArray();
             }, cancellationToken);
             if (cancellationToken.IsCancellationRequested || CurrentImageId != imageId) return;
             foreach (var s in suggestions)
             {
+                if (cancellationToken.IsCancellationRequested || CurrentImageId != imageId) return;
                 var item = new SuggestedTagVM(s);
-                item.OnAccept = AcceptSuggestionAsync;
-                item.OnReject = RejectSuggestionAsync;
+                item.OnAccept = name => AcceptSuggestionAsync(imageId, name);
+                item.OnReject = name => RejectSuggestionAsync(imageId, name);
                 Suggestions.Add(item);
                 await Task.Yield();
             }
@@ -300,27 +302,29 @@ public partial class SemanticViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
-    private async Task AcceptSuggestionAsync(string tagName)
+    private async Task AcceptSuggestionAsync(long imageId, string tagName)
     {
-        var imageId = CurrentImageId;
         var (tag, album) = await UiWork.RunDatabaseAsync(() =>
-            SemanticEngine.AddTagWithAlbum(_db, tagName, imageId > 0 ? [imageId] : []));
+            SemanticEngine.AddTagWithAlbum(_db, tagName, [imageId]));
         if (tag is not null && Tags.All(item => item.Tag.Id != tag.Id)) Tags.Add(new TagItemViewModel(tag));
         if (Albums.All(item => item.Album.Id != album.Id)) Albums.Add(new AlbumItemViewModel(album));
 
         StatusText = $"已接受建议并标记: {tagName}";
-        Suggestions.Remove(Suggestions.First(item => item.TagName == tagName));
+        RemoveSuggestion(imageId, tagName);
         _changed?.Invoke();
     }
 
-    private async Task RejectSuggestionAsync(string tagName)
+    private async Task RejectSuggestionAsync(long imageId, string tagName)
     {
-        if (CurrentImageId <= 0) return;
-        await UiWork.RunDatabaseAsync(() => SemanticEngine.RejectSuggestion(_db, CurrentImageId, tagName));
-        var item = Suggestions.FirstOrDefault(suggestion => suggestion.TagName == tagName);
-        if (item is not null) Suggestions.Remove(item);
+        await UiWork.RunDatabaseAsync(() => SemanticEngine.RejectSuggestion(_db, imageId, tagName));
+        RemoveSuggestion(imageId, tagName);
         StatusText = $"已拒绝建议：{tagName}，不会再次自动出现";
+    }
+
+    private void RemoveSuggestion(long imageId, string tagName)
+    {
+        if (CurrentImageId == imageId && Suggestions.FirstOrDefault(item => item.TagName == tagName) is { } suggestion)
+            Suggestions.Remove(suggestion);
     }
 }
 

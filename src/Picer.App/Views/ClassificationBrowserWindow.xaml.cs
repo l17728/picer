@@ -140,6 +140,12 @@ public partial class ClassificationBrowserWindow : Window
             parents[edge.ChildId].Add(edge.ParentId);
         }
         bool HasPhotos(string id) => counts is null || counts.GetValueOrDefault(id) > 0;
+        var published = labels.Keys.Where(id => id.StartsWith("dynamic.", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var ancestorsOfPublishedLabels = new Queue<string>(published);
+        while (ancestorsOfPublishedLabels.TryDequeue(out var publishedId))
+            foreach (var parent in parents[publishedId])
+                if (published.Add(parent)) ancestorsOfPublishedLabels.Enqueue(parent);
+        bool Visible(string id) => HasPhotos(id) || published.Contains(id);
         string[] MatchingIds(string id) => graph.Expand(id).Where(child => labels.TryGetValue(child, out var label) && label.Assignable)
             .Order(StringComparer.Ordinal).ToArray();
         var roots = new List<TreeViewItem>();
@@ -148,13 +154,13 @@ public partial class ClassificationBrowserWindow : Window
             var navigationRootId = "nav." + group.Key;
             var hasNavigationRoot = labels.ContainsKey(navigationRootId);
             var groupIds = hasNavigationRoot
-                ? MatchingIds(navigationRootId).Where(HasPhotos).ToArray()
-                : group.Where(label => label.Assignable && HasPhotos(label.Id)).Select(label => label.Id)
+                ? MatchingIds(navigationRootId).Where(Visible).ToArray()
+                : group.Where(label => label.Assignable && Visible(label.Id)).Select(label => label.Id)
                     .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var dimensionCount = hasNavigationRoot
                 ? counts?.GetValueOrDefault(navigationRootId) ?? 0
                 : counts?.GetValueOrDefault(ClassificationCountKeys.Dimension(group.Key)) ?? 0;
-            if (dimensionCount == 0 || groupIds.Length == 0) continue;
+            if (groupIds.Length == 0) continue;
             var root = new TreeViewItem
             {
                 Header = $"{DimensionName(group.Key)}（{dimensionCount}）", IsExpanded = true,
@@ -163,13 +169,13 @@ public partial class ClassificationBrowserWindow : Window
             // The preset's nav.<dimension> root defines the smart-album tree. Cross-dimension
             // Browse edges intentionally make a place (for example a park) visible under both
             // Place and Outdoor; each node's count is the distinct photo union of its subtree.
-            if (hasNavigationRoot && HasPhotos(navigationRootId))
+            if (hasNavigationRoot && Visible(navigationRootId))
                 root.Items.Add(CreateNode(labels[navigationRootId], new HashSet<string>(StringComparer.Ordinal)));
             else
             {
-                var rootsInDimension = group.Where(label => HasPhotos(label.Id)
+                var rootsInDimension = group.Where(label => Visible(label.Id)
                     && !parents[label.Id].Any(parent => labels.TryGetValue(parent, out var parentLabel)
-                        && parentLabel.Dimension == group.Key && HasPhotos(parent)))
+                        && parentLabel.Dimension == group.Key && Visible(parent)))
                     .OrderBy(label => label.Name, StringComparer.Ordinal).ThenBy(label => label.Id, StringComparer.Ordinal);
                 foreach (var label in rootsInDimension) root.Items.Add(CreateNode(label, new HashSet<string>(StringComparer.Ordinal)));
             }
@@ -208,10 +214,11 @@ public partial class ClassificationBrowserWindow : Window
             var node = new TreeViewItem
             {
                 Header = $"{label.Name}（{counts?.GetValueOrDefault(label.Id) ?? 0}）",
-                Tag = new TreeNodeSelection(label.Id, matchingIds, label.Assignable ? label.Id : null)
+                Tag = new TreeNodeSelection(label.Id, matchingIds,
+                    label.Assignable && !label.Id.StartsWith("user.tag.", StringComparison.Ordinal) ? label.Id : null)
             };
             foreach (var child in children[label.Id].Distinct(StringComparer.Ordinal)
-                .Where(child => labels.TryGetValue(child, out var childLabel) && HasPhotos(childLabel.Id))
+                .Where(child => labels.TryGetValue(child, out var childLabel) && Visible(childLabel.Id))
                 .Select(child => labels[child]).OrderBy(child => child.Name, StringComparer.Ordinal).ThenBy(child => child.Id, StringComparer.Ordinal))
                 node.Items.Add(CreateNode(child, new HashSet<string>(ancestors, StringComparer.Ordinal)));
             return node;
@@ -303,6 +310,7 @@ public partial class ClassificationBrowserWindow : Window
             var snapshot = await BrowsePage(null);
             var dialog = new ClassificationSuggestionsWindow(_client, snapshot.Taxonomy, await _client.Proposals(token)) { Owner = this };
             if (dialog.ShowDialog() != true) return;
+            await RefreshAsync();
             if (dialog.MatchJob is { } job)
             {
                 var seen = 0;
@@ -316,7 +324,6 @@ public partial class ClassificationBrowserWindow : Window
                 await RefreshAsync();
                 Feedback.Text = $"代表照片匹配：完成 {job.Succeeded}，失败或过期 {job.Failed}，待处理 {job.Pending}。";
             }
-            else await RefreshAsync();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Feedback.Text = "新标签建议：" + ex.Message; }

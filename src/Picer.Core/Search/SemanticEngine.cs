@@ -23,9 +23,10 @@ public static class SemanticEngine
         return tags;
     }
 
-    public static Tag AddTag(PicerDatabase db, string name)
+    public static Tag AddTag(PicerDatabase db, string name, SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("INSERT INTO tags (name, created_utc) VALUES ($n, $c); SELECT last_insert_rowid();");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name.Trim());
         cmd.Parameters.AddWithValue("$c", Fmt(DateTime.UtcNow));
         var id = (long)cmd.ExecuteScalar()!;
@@ -55,13 +56,18 @@ public static class SemanticEngine
     public static void AssignTag(PicerDatabase db, long imageId, long tagId)
     {
         using var transaction = db.BeginTransaction();
+        AssignTag(db, imageId, tagId, transaction);
+        transaction.Commit();
+    }
+
+    private static void AssignTag(PicerDatabase db, long imageId, long tagId, SqliteTransaction transaction)
+    {
         using var cmd = db.Command("INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES ($img, $tag)");
         cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$img", imageId);
         cmd.Parameters.AddWithValue("$tag", tagId);
         cmd.ExecuteNonQuery();
         db.RecordMetadataEdit("tag-link", imageId, tagId.ToString(System.Globalization.CultureInfo.InvariantCulture), "1", transaction);
-        transaction.Commit();
     }
 
     public static void RemoveTag(PicerDatabase db, long imageId, long tagId)
@@ -108,9 +114,11 @@ public static class SemanticEngine
         return albums;
     }
 
-    public static Album AddAlbum(PicerDatabase db, string name, string? description = null, long? creatorId = null)
+    public static Album AddAlbum(PicerDatabase db, string name, string? description = null, long? creatorId = null,
+        SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("INSERT INTO albums (name, creator_id, created_utc, description) VALUES ($n, $cid, $c, $d); SELECT last_insert_rowid();");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name.Trim());
         cmd.Parameters.AddWithValue("$cid", (object?)creatorId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$c", Fmt(DateTime.UtcNow));
@@ -142,6 +150,12 @@ public static class SemanticEngine
     public static void AddToAlbum(PicerDatabase db, long albumId, long imageId, bool recordEdit = true)
     {
         using var transaction = db.BeginTransaction();
+        AddToAlbum(db, albumId, imageId, recordEdit, transaction);
+        transaction.Commit();
+    }
+
+    private static void AddToAlbum(PicerDatabase db, long albumId, long imageId, bool recordEdit, SqliteTransaction transaction)
+    {
         using var cmd = db.Command("INSERT OR IGNORE INTO album_images (album_id, image_id, added_utc) VALUES ($aid, $iid, $ts)");
         cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$aid", albumId);
@@ -149,7 +163,6 @@ public static class SemanticEngine
         cmd.Parameters.AddWithValue("$ts", Fmt(DateTime.UtcNow));
         cmd.ExecuteNonQuery();
         if (recordEdit) db.RecordMetadataEdit("album-link", albumId, imageId.ToString(System.Globalization.CultureInfo.InvariantCulture), "1", transaction);
-        transaction.Commit();
     }
 
     public static void RemoveFromAlbum(PicerDatabase db, long albumId, long imageId)
@@ -204,17 +217,19 @@ public static class SemanticEngine
     private const string CameraAlbumDescription = "按相机品牌自动创建";
     private const string CameraAlbumPrefix = "相机: ";
 
-    public static Tag? FindTag(PicerDatabase db, string name)
+    public static Tag? FindTag(PicerDatabase db, string name, SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("SELECT id, name, created_utc FROM tags WHERE name = $n");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name);
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? new Tag { Id = reader.GetInt64(0), Name = reader.GetString(1), CreatedUtc = Parse(reader.GetString(2)) } : null;
     }
 
-    public static Album? FindAlbumByName(PicerDatabase db, string name)
+    public static Album? FindAlbumByName(PicerDatabase db, string name, SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("SELECT id, name, creator_id, created_utc, description FROM albums WHERE name = $n");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
@@ -235,13 +250,16 @@ public static class SemanticEngine
     /// </summary>
     public static (Tag Tag, Album Album) AddTagWithAlbum(PicerDatabase db, string name, IReadOnlyCollection<long> imageIds)
     {
-        var tag = FindTag(db, name) ?? AddTag(db, name);
-        var album = FindAlbumByName(db, name) ?? AddAlbum(db, name, TagAlbumDescription);
+        using var transaction = db.BeginTransaction();
+        name = name.Trim();
+        var tag = FindTag(db, name, transaction) ?? AddTag(db, name, transaction);
+        var album = FindAlbumByName(db, name, transaction) ?? AddAlbum(db, name, TagAlbumDescription, transaction: transaction);
         foreach (var imageId in imageIds)
         {
-            AssignTag(db, imageId, tag.Id);
-            AddToAlbum(db, album.Id, imageId);
+            AssignTag(db, imageId, tag.Id, transaction);
+            AddToAlbum(db, album.Id, imageId, recordEdit: true, transaction);
         }
+        transaction.Commit();
         return (tag, album);
     }
 
@@ -489,11 +507,21 @@ public static class SemanticEngine
             }
         }
 
-        using var rejected = db.Command("SELECT tag_name FROM rejected_suggestions WHERE image_id = $id");
+        var excluded = GetExcludedSuggestionNames(db, imageId);
+        return suggestions.Where(suggestion => !excluded.Contains(suggestion.TagName)).ToList();
+    }
+
+    public static HashSet<string> GetExcludedSuggestionNames(PicerDatabase db, long imageId)
+    {
+        using var rejected = db.Command("""
+            SELECT tag_name FROM rejected_suggestions WHERE image_id = $id
+            UNION ALL
+            SELECT t.name FROM image_tags i JOIN tags t ON t.id = i.tag_id WHERE i.image_id = $id
+            """);
         rejected.Parameters.AddWithValue("$id", imageId);
         var rejectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var result = rejected.ExecuteReader()) while (result.Read()) rejectedNames.Add(result.GetString(0));
-        return suggestions.Where(suggestion => !rejectedNames.Contains(suggestion.TagName)).ToList();
+        return rejectedNames;
     }
 
     public static void RejectSuggestion(PicerDatabase db, long imageId, string tagName)

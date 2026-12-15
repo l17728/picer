@@ -1,3 +1,4 @@
+using Picer.Core.Classification;
 using Picer.Core.Data;
 using Picer.Core.Models;
 using Picer.Core.Search;
@@ -20,6 +21,26 @@ public sealed class TagAlbumSyncTests : IDisposable
         one = Record("one.jpg");
         two = Record("two.jpg");
         return database;
+    }
+
+    [Fact]
+    public void AcceptedTagImmediatelyAppearsInAlbumAndClassificationBrowse()
+    {
+        using var database = CreateDatabase(out var one, out var two);
+        var repository = new ClassificationRepository(database);
+        var before = repository.Browse(new(new([], [])));
+        var (tag, album) = SemanticEngine.AddTagWithAlbum(database, "海滨之行", [one.Id]);
+        SemanticEngine.RejectSuggestion(database, one.Id, "横构图");
+
+        var after = repository.Browse(new(new([], [])));
+        var label = $"user.tag.{tag.Id}";
+        Assert.NotEqual(before.Snapshot, after.Snapshot);
+        Assert.Contains(after.Taxonomy.Edges, edge => edge.ParentId == "nav.user_tags" && edge.ChildId == label);
+        Assert.Contains(label, after.Photos.Single(photo => photo.ImageId == one.Id).LabelIds);
+        Assert.DoesNotContain(label, after.Photos.Single(photo => photo.ImageId == two.Id).LabelIds);
+        Assert.Equal(one.Id, Assert.Single(SemanticEngine.GetAlbumImages(database, album.Id)).Id);
+        Assert.Contains("海滨之行", SemanticEngine.GetExcludedSuggestionNames(database, one.Id));
+        Assert.Contains("横构图", SemanticEngine.GetExcludedSuggestionNames(database, one.Id));
     }
 
     [Fact]
