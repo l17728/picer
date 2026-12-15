@@ -468,7 +468,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             }
         }, target is null
             ? $"已确认 {confirmable.Length} 张视频人脸"
-            : $"已将 {confirmable.Length} 张视频人脸确认归入“{target.DisplayName}”");
+            : $"已将 {confirmable.Length} 张视频人脸确认归入“{target.DisplayName}”",
+            confirmable.Select(face => face.Record.FaceId).ToArray());
     }
 
     [RelayCommand]
@@ -485,7 +486,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
                     faceTimeline.RejectSuggestion(face.Record.FaceId, suggested);
                 faceTimeline.Confirm(face.Record.FaceId, person.Id);
             }
-        }, $"已将 {faces.Length} 张视频人脸归入“{person.DisplayName}”");
+        }, $"已将 {faces.Length} 张视频人脸归入“{person.DisplayName}”",
+            faces.Select(face => face.Record.FaceId).ToArray());
     }
 
     [RelayCommand]
@@ -496,7 +498,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         await SaveVideoFaceIdentitiesAsync(() =>
         {
             foreach (var face in faces) faceTimeline.RejectSuggestion(face.Record.FaceId, face.Record.SuggestedPersonId!.Value);
-        }, $"已否定 {faces.Length} 张人脸的推荐，请选择正确人物");
+        }, $"已否定 {faces.Length} 张人脸的推荐，请选择正确人物",
+            faces.Select(face => face.Record.FaceId).ToArray());
     }
 
     [RelayCommand]
@@ -507,7 +510,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         await SaveVideoFaceIdentitiesAsync(() =>
         {
             foreach (var face in faces) faceTimeline.MarkIgnored(face.Record.FaceId);
-        }, $"已将 {faces.Length} 张视频人脸标记为不分类");
+        }, $"已将 {faces.Length} 张视频人脸标记为不分类",
+            faces.Select(face => face.Record.FaceId).ToArray());
     }
 
     [RelayCommand]
@@ -518,7 +522,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         await SaveVideoFaceIdentitiesAsync(()=>
         {
             foreach(var face in faces) faceTimeline.ClearManualAssignment(face.Record.FaceId);
-        },$"已将 {faces.Length} 张视频人脸移回待分类");
+        },$"已将 {faces.Length} 张视频人脸移回待分类",
+            faces.Select(face => face.Record.FaceId).ToArray());
     }
 
     private VideoFaceItemViewModel[] GetSelectedVideoFaces()
@@ -534,7 +539,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             : [];
     }
 
-    private async Task SaveVideoFaceIdentitiesAsync(Action save, string message)
+    private async Task SaveVideoFaceIdentitiesAsync(Action save, string message, long[]? faceIds = null)
     {
         var selectedFaceId = SelectedVideoFace?.Record.FaceId;
         var selectedVideoId = SelectedVideo?.Record.Id;
@@ -549,7 +554,22 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             return;
         }
 
-        _services.QueueImmediateRemoteSync("视频人物标注写入");
+        if (_services.ServiceMode && faceIds is not null)
+        {
+            try
+            {
+                var sync = _services.SyncClient ?? throw new InvalidOperationException("照片空间连接尚未就绪。");
+                await sync.PublishVideoFaceAssignmentsAsync(_services.Db, faceIds);
+            }
+            catch (Exception exception)
+            {
+                _services.QueueImmediateRemoteSync("重试视频人物标注");
+                StatusText = $"本机已记录视频人物标注，服务端索引尚未确认：{exception.Message}";
+                AppLogger.Error("视频人物标注同步失败", exception);
+                return;
+            }
+        }
+        else _services.QueueImmediateRemoteSync("视频人物标注写入");
         try
         {
             if (_identityChanged is not null) await _identityChanged();

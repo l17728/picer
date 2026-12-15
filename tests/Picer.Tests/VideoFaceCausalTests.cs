@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Net;
+using System.Net.Http.Json;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.Video;
@@ -26,6 +28,45 @@ public sealed class VideoFaceCausalTests : IDisposable
     private static MetadataEdit State(long? person,string state,long baseline=0)=>
         new("video-face-state",11,"state",JsonSerializer.Serialize(new FaceManualState(person,state,"test-model")),DateTime.UtcNow.ToString("O"),Guid.NewGuid().ToString("N"))
         { BaseVersion=baseline };
+
+    [Fact]
+    public async Task ReassignmentIsPublishedBeforeReadingTheAuthoritativeVideo()
+    {
+        using var server = new PicerDatabase(":memory:");
+        var source = server.AddSource(_root);
+        new VideoRepository(server).UpsertMirrored(new(1,source.Id,Path.Combine(_root,"video.mp4"),10,
+            DateTime.UnixEpoch,10,100,100,null,null,"active"),source.Id);
+        server.UpsertMirroredPerson(new(1,"First person",0,0));
+        server.UpsertMirroredPerson(new(2,"Second person",0,0));
+        server.UpsertMirroredVideoMetadata(new GatewayMetadata([],[],[]) with
+            { VideoKeyframes=[new(10,1,0,"",0)],VideoFaces=[_face] });
+        _database.SaveMirrorCheckpoint(new("video-face-epoch", 0, 0));
+        using var sync = new IndexSyncClient(new HttpClient(new VideoFaceAckHandler(server))
+            { BaseAddress = new Uri("https://fixture.invalid/") }, accountMode: true);
+        _timeline.Confirm(11, 1);
+        await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
+        _timeline.Confirm(11, 2);
+        await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
+        Assert.Equal(2, Assert.Single(server.GetAllMirroredVideoFaces()).AssignedPersonId);
+        _timeline.ClearManualAssignment(11);
+        await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
+        Assert.Null(Assert.Single(server.GetAllMirroredVideoFaces()).AssignedPersonId);
+        _timeline.Confirm(11, 2);
+        await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
+        Assert.Equal(2, Assert.Single(server.GetAllMirroredVideoFaces()).AssignedPersonId);
+    }
+
+    private sealed class VideoFaceAckHandler(PicerDatabase server) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("/api/sync/v1/metadata-edits", request.RequestUri!.AbsolutePath);
+            var edits = (await request.Content!.ReadFromJsonAsync<MetadataEdit[]>(cancellationToken: cancellationToken))!;
+            Assert.NotEmpty(edits);
+            Assert.All(edits, edit => Assert.StartsWith("video-face-", edit.Kind));
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(server.AcceptMetadataEdits(edits)) };
+        }
+    }
 
     [Fact]
     public void ConcurrentManualStatesKeepAConflictAndLegacySnapshotsCannotOverwriteTheWinner()

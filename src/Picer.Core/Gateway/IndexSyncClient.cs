@@ -176,8 +176,16 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
         finally { _metadataSyncGate.Release(); }
     }
 
-    public async Task PublishFaceAssignmentsAsync(PicerDatabase database, IReadOnlyCollection<long> faceIds,
-        CancellationToken cancellationToken = default)
+    public Task PublishFaceAssignmentsAsync(PicerDatabase database, IReadOnlyCollection<long> faceIds,
+        CancellationToken cancellationToken = default) =>
+        PublishFaceEditsAsync(database, faceIds, "face-state", "face-rejection", cancellationToken);
+
+    public Task PublishVideoFaceAssignmentsAsync(PicerDatabase database, IReadOnlyCollection<long> faceIds,
+        CancellationToken cancellationToken = default) =>
+        PublishFaceEditsAsync(database, faceIds, "video-face-state", "video-face-rejection", cancellationToken);
+
+    private async Task PublishFaceEditsAsync(PicerDatabase database, IReadOnlyCollection<long> faceIds,
+        string stateKind, string rejectionKind, CancellationToken cancellationToken)
     {
         if (!canWrite) throw new UnauthorizedAccessException("此设备没有编辑照片空间的权限。");
         if (faceIds.Count == 0) return;
@@ -191,7 +199,7 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
             var edits = accountMode ? independent.GetPendingMetadataEdits() : independent.GetMetadataEdits();
             var unconfirmed = false;
             foreach (var batch in edits.Where(edit => selected.Contains(edit.EntityId) &&
-                         edit.Kind is "face-state" or "face-rejection").Chunk(500))
+                         (edit.Kind == stateKind || edit.Kind == rejectionKind)).Chunk(500))
             {
                 using var response = await PostMirrorEditAsync("api/sync/v1/metadata-edits", batch, independent, cancellationToken)
                     .ConfigureAwait(false);
