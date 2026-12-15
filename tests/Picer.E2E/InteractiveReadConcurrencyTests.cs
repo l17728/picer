@@ -147,6 +147,11 @@ public sealed class InteractiveReadConcurrencyTests(Xunit.Abstractions.ITestOutp
                         while (model.Frames.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
                         Assert.Single(model.Frames);
                         Assert.Equal("committed", model.TranscriptText);
+                        var selected = model.SelectedVideo;
+                        await model.LoadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                        Assert.Same(selected, Assert.Single(model.Videos));
+                        Assert.Same(selected, model.SelectedVideo);
+                        Assert.Single(model.Frames);
                         Assert.False(writing.IsCompleted);
                         output.WriteLine($"后台写锁未释放时，视频列表及详情完成耗时：{timer.ElapsedMilliseconds} ms");
                     }

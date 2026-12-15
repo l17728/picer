@@ -546,16 +546,37 @@ public partial class MainWindow : Window
             await people.CreateEmptyPersonFromUiAsync();
     }
 
+    private readonly HashSet<int> _visitedMainTabs = [];
+
     private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, MainTabs) || DataContext is not MainViewModel) return;
-        if (MainTabs.SelectedIndex == 2)
+        var tab = MainTabs.SelectedIndex;
+        if (tab < 0 || tab > 4) return;
+        var page = tab switch { 0 => "directory", 1 => "search", 2 => "people", 3 => "catalog", _ => "video" };
+        var visit = _visitedMainTabs.Add(tab) ? "first" : "return";
+        var started = Stopwatch.GetTimestamp();
+        var renderTurn = Dispatcher.InvokeAsync(() =>
         {
-            AppLogger.Info($"People page selected; timestamp={Stopwatch.GetTimestamp()}");
-            await _mainVm.People.InitializePageAsync();
+            if (MainTabs.SelectedIndex == tab)
+                AppLogger.Info($"GUI page timing; page={page}; visit={visit}; stage=render-turn; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+        if (tab == 2)
+        {
+            AppLogger.Info($"People page selected; timestamp={started}");
+            _mainVm.People.StartThumbnailTiming(started, visit);
         }
-        else if (MainTabs.SelectedIndex == 3) await _mainVm.Semantic.InitializePageAsync();
-        else if (MainTabs.SelectedIndex == 4) await _mainVm.InitializeVideoPageAsync();
+        var load = tab switch
+        {
+            2 => _mainVm.People.InitializePageAsync(),
+            3 => _mainVm.Semantic.InitializePageAsync(),
+            4 => _mainVm.InitializeVideoPageAsync(),
+            _ => Task.CompletedTask
+        };
+        await load;
+        await renderTurn;
+        if (tab >= 2 && MainTabs.SelectedIndex == tab)
+            AppLogger.Info($"GUI page timing; page={page}; visit={visit}; stage=load-completed; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
     }
 
     private void VideoGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)

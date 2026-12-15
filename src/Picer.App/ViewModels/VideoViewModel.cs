@@ -23,6 +23,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 {
     private readonly ClientServices _services = services ?? new();
     private CancellationTokenSource? _loadCancellation;
+    private string? _catalogQuery;
     private CancellationTokenSource? _selectedVideoLoadCancellation;
     private Task _selectedVideoLoad = Task.CompletedTask;
     public ObservableCollection<VideoItemViewModel> Videos { get; } = new();
@@ -63,6 +64,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     public async Task LoadAsync(string? query = null)
     {
+        _catalogQuery = query;
         _loadCancellation?.Cancel();
         var cancellation = _loadCancellation = new CancellationTokenSource();
         var started = Stopwatch.StartNew();
@@ -83,11 +85,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
                     faceReviews.GetValueOrDefault(video.Id) ?? new VideoFaceReviewSummary(0, 0, 0, 0, null))).ToArray();
         }, cancellation.Token);
         cancellation.Token.ThrowIfCancellationRequested();
-        var selectedVideoId = SelectedVideo?.Record.Id;
-        Videos.Clear();
-        await UiWork.AddInBatchesAsync(rows, Videos.Add, cancellation.Token);
-        if (selectedVideoId is { } currentId && (SelectedVideo is null || !Videos.Contains(SelectedVideo)))
-            SelectedVideo = Videos.FirstOrDefault(video => video.Record.Id == currentId);
+        ApplyCatalog(rows);
         StatusText = string.IsNullOrWhiteSpace(query) ? $"共 {Videos.Count} 个视频" : $"视频搜索命中 {Videos.Count} 个";
         AppLogger.Info($"Video catalog loaded: count={Videos.Count}; remote={remoteMode}; elapsedMs={started.ElapsedMilliseconds}");
         }
@@ -100,6 +98,43 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     }
 
     public Task ApplySearchAsync(string? query) => LoadAsync(query);
+
+    [RelayCommand]
+    private async Task RefreshCatalogAsync()
+    {
+        var selected = SelectedVideo;
+        await LoadAsync(_catalogQuery);
+        if (selected is null || !ReferenceEquals(selected, SelectedVideo)) return;
+        _selectedVideoLoadCancellation?.Cancel();
+        _selectedVideoLoadCancellation?.Dispose();
+        var cancellation = _selectedVideoLoadCancellation = new CancellationTokenSource();
+        _selectedVideoLoad = LoadSelectedVideoAsync(selected, cancellation.Token);
+        await _selectedVideoLoad;
+    }
+
+    private void ApplyCatalog(IReadOnlyList<VideoItemViewModel> rows)
+    {
+        var selectedId = SelectedVideo?.Record.Id;
+        var existing = Videos.ToDictionary(video => video.Record.Id);
+        var incoming = rows.Select(video => video.Record.Id).ToHashSet();
+        for (var index = Videos.Count - 1; index >= 0; index--)
+            if (!incoming.Contains(Videos[index].Record.Id)) Videos.RemoveAt(index);
+
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (!existing.TryGetValue(row.Record.Id, out var current))
+            {
+                Videos.Insert(index, row);
+                continue;
+            }
+            if (index >= Videos.Count || !ReferenceEquals(Videos[index], current))
+                Videos.Move(Videos.IndexOf(current), index);
+            if (current.Record != row.Record || current.KeyframeCount != row.KeyframeCount || current.FaceReview != row.FaceReview)
+                Videos[index] = row;
+        }
+        SelectedVideo = selectedId is { } id ? Videos.FirstOrDefault(video => video.Record.Id == id) : null;
+    }
 
     [RelayCommand(CanExecute = nameof(CanStartOperation))]
     private async Task PurgeIndexAsync()
@@ -324,12 +359,9 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             cursor = page.NextCursor;
         } while (cursor is not null);
         cancellationToken.ThrowIfCancellationRequested();
-        var selectedId = SelectedVideo?.Record.Id;
-        Videos.Clear();
-        await UiWork.AddInBatchesAsync(rows.Select(video => new VideoItemViewModel(video,
+        ApplyCatalog(rows.Select(video => new VideoItemViewModel(video,
             keyframeCounts.GetValueOrDefault(video.Id), faceReviews.GetValueOrDefault(video.Id) ??
-                new VideoFaceReviewSummary(0, 0, 0, 0, video.PersonAnalysisStatus))), Videos.Add, cancellationToken);
-        SelectedVideo = selectedId is { } id ? Videos.FirstOrDefault(video => video.Record.Id == id) : null;
+                new VideoFaceReviewSummary(0, 0, 0, 0, video.PersonAnalysisStatus))).ToArray());
         StatusText = string.IsNullOrWhiteSpace(query) ? $"共 {Videos.Count} 个视频（来自索引服务）" : $"索引服务搜索命中 {Videos.Count} 个视频";
         AppLogger.Info($"Video catalog loaded from IndexService: count={Videos.Count}; elapsedMs={started.ElapsedMilliseconds}");
     }

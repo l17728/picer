@@ -26,7 +26,7 @@ public partial class ImageItemViewModel : ObservableObject
     private readonly Picer.Core.Gateway.ThumbnailRetryTracker _thumbnailRetries = new();
     public bool CanRetryThumbnail => _thumbnailRetries.CanRetry(Id, DateTimeOffset.UtcNow);
     private CancellationTokenSource? _thumbnailCts;
-    private readonly CancellationToken _pageCancellation;
+    private CancellationToken _pageCancellation;
 
     public ImageItemViewModel(ImageRecord record, CancellationToken pageCancellation = default, ClientServices? services = null)
     {
@@ -132,6 +132,41 @@ public partial class ImageItemViewModel : ObservableObject
 
     public bool HasThumbnail => _thumbnail is not null;
     public bool IsThumbnailLoading => _isLoadingThumbnail;
+
+    internal void ReusePhotoThumbnail(ImageItemViewModel previous)
+    {
+        if (IsVideo || previous.IsVideo || previous._thumbnail is null) return;
+        var old = previous.Record;
+        if (old.Id == _record.Id && old.SourceId == _record.SourceId && old.Path == _record.Path &&
+            old.ModifiedUtc == _record.ModifiedUtc && old.FileSize == _record.FileSize &&
+            old.ContentSha256 == _record.ContentSha256 && old.Sha256 == _record.Sha256 && old.ThumbPath == _record.ThumbPath)
+            _thumbnail = previous._thumbnail;
+    }
+
+    internal bool TryReuseSearchPhoto(ImageItemViewModel next, CancellationToken pageCancellation)
+    {
+        if (IsVideo || next.IsVideo || !SameRecord(Record, next.Record) || BurstTimeRange != next.BurstTimeRange ||
+            BurstMembers.Count != next.BurstMembers.Count ||
+            BurstMembers.Zip(next.BurstMembers).Any(pair => !SameRecord(pair.First.Record, pair.Second.Record)))
+            return false;
+        SetSearchPageCancellation(pageCancellation);
+        foreach (var member in BurstMembers) member.SetSearchPageCancellation(pageCancellation);
+        return true;
+    }
+
+    private void SetSearchPageCancellation(CancellationToken cancellation)
+    {
+        _pageCancellation = cancellation;
+        if (_thumbnail is null && !_isLoadingThumbnail) OnPropertyChanged(nameof(Thumbnail));
+    }
+
+    private static bool SameRecord(ImageRecord a, ImageRecord b) =>
+        a.Id == b.Id && a.SourceId == b.SourceId && a.Path == b.Path && a.FileSize == b.FileSize &&
+        a.ModifiedUtc == b.ModifiedUtc && a.CreatedUtc == b.CreatedUtc && a.Sha256 == b.Sha256 &&
+        a.ContentSha256 == b.ContentSha256 && a.Width == b.Width && a.Height == b.Height && a.TakenUtc == b.TakenUtc &&
+        a.Camera == b.Camera && a.Gps == b.Gps && a.ThumbPath == b.ThumbPath && a.Status == b.Status &&
+        a.IndexedUtc == b.IndexedUtc && a.AverageHash == b.AverageHash && a.DifferenceHash == b.DifferenceHash;
+
 
     public void EnsureThumbnailLoad()
     {

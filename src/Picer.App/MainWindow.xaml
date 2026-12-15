@@ -615,6 +615,7 @@
                     <DockPanel Grid.Row="0" Margin="0,0,0,8">
                         <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="刷新" Command="{Binding RefreshCatalogCommand}" Padding="12,5" Margin="4"/>
                             <Button Content="扫描视频" Command="{Binding ScanCommand}" Padding="12,5" Margin="4"/>
                             <Button Content="生成/复用关键帧" Command="{Binding GenerateKeyframesCommand}" Padding="12,5" Margin="4"/>
                             <Button Content="本地音频转写" Command="{Binding TranscribeCommand}" Padding="12,5" Margin="4"/>

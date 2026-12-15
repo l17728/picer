@@ -623,12 +623,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task ApplySearchAndFilterAsync()
     {
+        var started = Stopwatch.GetTimestamp();
         _searchCts?.Cancel();
         _aiQuestionCts?.Cancel();
         _aiQuestionCts?.Dispose();
         _aiQuestionCts = null;
         var cts = _searchCts = new CancellationTokenSource();
         var version = Interlocked.Increment(ref _searchVersion);
+        _searchCursor = null;
+        HasMoreResults = false;
         var sourceId = SelectedSource is null || SelectedSource.IsAll ? (long?)null : SelectedSource.SourceId;
         var filters = BuildSearchFilters(sourceId);
         SearchPage page;
@@ -649,17 +652,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (version != _searchVersion || cts.IsCancellationRequested) return;
         OnPropertyChanged(nameof(ActiveFiltersText));
         OnPropertyChanged(nameof(MatchExplanation));
-        MatchedCount = page.TotalCount;
-        _searchCursor = page.NextCursor;
-        HasMoreResults = _searchCursor is not null;
-        Images.Clear();
-        _searchLoadedRecords.Clear();
-        _searchLoadedRecords.AddRange(page.Items);
         try
         {
             var rendered = 0;
             var displayItems = await BuildBurstAwareItemsAsync(page.Items, cts.Token);
-            foreach (var row in displayItems.Chunk(8))
+            if (version != _searchVersion || cts.IsCancellationRequested) return;
+            MatchedCount = page.TotalCount;
+            _searchLoadedRecords.Clear();
+            _searchLoadedRecords.AddRange(page.Items);
+            if (Images.Count > 0) ApplySearchRefresh(displayItems, cts.Token);
+            else foreach (var row in displayItems.Chunk(8))
             {
                 cts.Token.ThrowIfCancellationRequested();
                 if (version != _searchVersion) return;
@@ -676,6 +678,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             return;
         }
+        if (version != _searchVersion || cts.IsCancellationRequested) return;
+        _searchCursor = page.NextCursor;
+        HasMoreResults = _searchCursor is not null;
+        AppLogger.Info($"GUI data timing; page=search; stage=first-page-completed; count={page.Items.Count}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(ResultsSummary));
         StatusText = SearchQuery.Length > 0
@@ -683,6 +689,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 ? $"搜索「{SearchQuery}」：显示 {TotalCount} / 共 {MatchedCount} 条"
                 : $"搜索「{SearchQuery}」：找到 {MatchedCount} 条")
             : (MatchedCount > TotalCount ? $"显示 {TotalCount} / 共 {MatchedCount} 张图片" : $"共 {MatchedCount} 张图片");
+    }
+
+    private void ApplySearchRefresh(IReadOnlyList<ImageItemViewModel> incoming, CancellationToken token)
+    {
+        var existing = Images.Where(item => !item.IsVideo).ToLookup(item => item.Id);
+        var rows = incoming.Select(item =>
+        {
+            var previous = existing[item.Id].FirstOrDefault();
+            if (previous is null) return item;
+            if (previous.TryReuseSearchPhoto(item, token)) return previous;
+            item.ReusePhotoThumbnail(previous);
+            return item;
+        }).ToArray();
+        var retained = rows.ToHashSet();
+        for (var index = Images.Count - 1; index >= 0; index--)
+            if (!retained.Contains(Images[index])) Images.RemoveAt(index);
+        for (var index = 0; index < rows.Length; index++)
+        {
+            if (index < Images.Count && ReferenceEquals(Images[index], rows[index])) continue;
+            var current = Images.IndexOf(rows[index]);
+            if (current < 0) Images.Insert(index, rows[index]);
+            else if (current != index) Images.Move(current, index);
+        }
     }
 
     [RelayCommand]

@@ -987,6 +987,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task RefreshPageAsync()
     {
+        var started = Stopwatch.GetTimestamp();
+        StartThumbnailTiming(started, "refresh");
         StatusText = "正在同步人物界面…";
         try { await RefreshAsync(); }
         catch (OperationCanceledException) { return; }
@@ -1000,6 +1002,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(FaceModelSpaceText));
         StatusText = $"UI 已同步：{People.Count} 位人物，{CandidateClusters.Count} 个候选组，" +
             $"{_unassignedFaceCount} 张待分类，{_ignoredFaceCount} 张不分类";
+        AppLogger.Info($"GUI data timing; page=people; stage=refresh-completed; count={DisplayedFaces.Count}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
     }
 
     [RelayCommand(CanExecute = nameof(CanAnalyzeAll))]
@@ -3176,7 +3179,26 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 DisplayedFaces.Insert(index, item);
             }
         }
+        if (DisplayedFaces.Take(24).Any(item => item.HasThumbnail)) ReportThumbnailReady();
         ScheduleDisplayedFaceThumbnails();
+    }
+
+    private long _thumbnailTimingStarted;
+    private string _thumbnailTimingVisit = "";
+
+    internal void StartThumbnailTiming(long started, string visit)
+    {
+        _thumbnailTimingStarted = started;
+        _thumbnailTimingVisit = visit;
+        if (DisplayedFaces.Take(24).Any(item => item.HasThumbnail)) ReportThumbnailReady();
+    }
+
+    private void ReportThumbnailReady()
+    {
+        if (_thumbnailTimingStarted == 0) return;
+        var elapsed = Stopwatch.GetElapsedTime(_thumbnailTimingStarted).TotalMilliseconds;
+        _thumbnailTimingStarted = 0;
+        AppLogger.Info($"GUI data timing; page=people; visit={_thumbnailTimingVisit}; stage=thumbnail-available; elapsedMs={elapsed:F0}");
     }
 
     private async Task LoadViewportThumbnailsAsync(CancellationToken cancellationToken)
@@ -3222,7 +3244,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             if (!DisplayedFaces.Contains(item)) return;
             var image = await GetFaceThumbnailAsync(item.Record, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (DisplayedFaces.Contains(item)) item.SetThumbnail(image.Path, image.Bitmap);
+            if (DisplayedFaces.Contains(item))
+            {
+                item.SetThumbnail(image.Path, image.Bitmap);
+                if (item.HasThumbnail) ReportThumbnailReady();
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { item.ThumbnailLoadAttempted = false; }
         catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException or UnauthorizedAccessException)
