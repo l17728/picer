@@ -460,7 +460,8 @@
                                          SelectedItem="{Binding SelectedCandidateCluster}" PreviewMouseRightButtonDown="CandidateCluster_PreviewMouseRightButtonDown">
                                     <ListBox.ContextMenu><ContextMenu Opened="CandidateClusterMenu_Opened"/></ListBox.ContextMenu>
                                     <ListBox.ItemTemplate><DataTemplate><DockPanel Margin="3">
-                                        <Image Width="48" Height="48" Source="{Binding RepresentativeThumbnailSource}" Stretch="UniformToFill" Margin="0,0,8,0"/>
+                                        <Image Width="48" Height="48" Source="{Binding RepresentativeThumbnailSource}" Stretch="UniformToFill" Margin="0,0,8,0"
+                                               Loaded="CandidateThumbnail_Loaded" Unloaded="CandidateThumbnail_Unloaded"/>
                                         <TextBlock Text="{Binding Summary}" VerticalAlignment="Center"/>
                                     </DockPanel></DataTemplate></ListBox.ItemTemplate>
                                 </ListBox>

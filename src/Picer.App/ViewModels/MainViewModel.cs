@@ -561,6 +561,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             try
             {
                 var browseTask = _services.Gateway.GetBrowseMetadataAsync();
+                People.UseStartupBrowseMetadata(browseTask);
                 var tagsTask = _services.Gateway.ListTagsAsync();
                 var peopleTask = _services.Gateway.ListPeopleAsync();
                 await Task.WhenAll(browseTask, tagsTask, peopleTask);

@@ -51,9 +51,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     // cannot start thousands of decoders at once.
     private readonly SemaphoreSlim _faceCropLoadGate = new(8, 8);
     private Task? _displayedThumbnailWorker;
-    private long _displayedThumbnailRequestTicks;
-    private HashSet<int> _displayedVisibleIndices = [];
-    private readonly HashSet<UnassignedFaceViewModel> _displayedThumbnailPending = [];
+    private int[] _displayedVisibleIndices = [];
+    private CancellationTokenSource _displayedThumbnailCancellation = new();
     private CancellationTokenSource? _pageLoadCancellation;
     private CancellationTokenSource? _personLoadCancellation;
     private CancellationTokenSource? _clusterLoadCancellation;
@@ -61,6 +60,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private string? _lastOrganizeFingerprint;
     private bool _isLoaded;
     private bool _selectorsLoaded;
+    private Task? _backgroundTrainingHistory;
+    private Task<GatewayBrowseMetadata>? _startupBrowseMetadata;
+    private int _ignoredFaceCount;
+    private int _unassignedFaceCount;
     private bool _suppressPersonSelectionLoad;
     private bool _suppressCollectionSelectionCallbacks;
     private int _baselinePublishStarted;
@@ -86,6 +89,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         _suggestionEngine = suggestionEngine;
         _unknownFaceClusterer = unknownFaceClusterer;
         _unavailableReason = unavailableReason;
+        DisplayedFaces.CollectionChanged += OnDisplayedFacesChanged;
     }
 
     private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap);
@@ -101,15 +105,20 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     System.Text.Json.JsonSerializer.Serialize(new { face.FaceId, face.ImageId, face.Ordinal, face.Box }));
                 var legacy = _faceThumbnails.GetCachedPath(face.FaceId);
                 var decoded = await Picer.App.Services.ThumbnailBitmapLoader.LoadRemoteAsync(_services.RemoteThumbnails, key,
-                    token => legacy is not null ? Task.FromResult<Stream?>(File.OpenRead(legacy))
-                        : _mediaGateway.OpenFaceThumbnailAsync(face.FaceId, cancellationToken: token), cancellationToken).ConfigureAwait(false);
+                    async token =>
+                    {
+                        if (legacy is not null) return File.OpenRead(legacy);
+                        var stream = await _mediaGateway.OpenFaceThumbnailAsync(face.FaceId, cancellationToken: token).ConfigureAwait(false);
+                        if (stream is null) AppLogger.Warn("Remote face thumbnail missing from source response");
+                        return stream;
+                    }, cancellationToken).ConfigureAwait(false);
                 if (decoded is not null && legacy is not null)
                     try { File.Delete(legacy); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 return new(null, decoded);
             }
             catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException)
             {
-                AppLogger.Warn($"Remote face thumbnail failed face={face.FaceId}: {exception.Message}");
+                AppLogger.Warn($"Remote face thumbnail failed; errorType={exception.GetType().Name}; status={(exception as HttpRequestException)?.StatusCode}");
                 return new(null, null);
             }
             finally { _thumbnailGate.Release(); }
@@ -264,6 +273,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     public Task RefreshSharedIdentityAsync() => _isLoaded ? RefreshAsync() : Task.CompletedTask;
 
+    internal void UseStartupBrowseMetadata(Task<GatewayBrowseMetadata> metadata)
+    {
+        if (!_selectorsLoaded) _startupBrowseMetadata = metadata;
+    }
+
     /// <summary>
     /// Loads face model selectors before cold mirror synchronization competes
     /// for SQLite. The large face lists stay lazy until the people page opens.
@@ -276,8 +290,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             if (_selectorsLoaded && !refresh) return;
             var started = Stopwatch.StartNew();
+            var browseMetadata = refresh ? null : _startupBrowseMetadata;
+            _startupBrowseMetadata = null;
             IReadOnlyList<(string Version, int Count)> versionCounts = _services.ServiceMode
-                ? (await _services.Gateway.GetBrowseMetadataAsync()).FaceModelVersions
+                ? (await (browseMetadata ?? _services.Gateway.GetBrowseMetadataAsync())).FaceModelVersions
                     .Select(value => (value.ModelVersion, value.Count)).ToArray()
                 : await UiWork.ReadSnapshotAsync("People.ModelOptions", _database, connection =>
                     new VisionAnalysisRepository(connection).GetFaceModelVersionCounts());
@@ -295,7 +311,6 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var selectedVersion = FaceModelVersions.FirstOrDefault();
             SelectedFaceModelVersion = selectedVersion;
             SelectedFaceModelOption = FaceModelOptions.FirstOrDefault(value => value.ModelVersion == selectedVersion);
-            if (!string.IsNullOrWhiteSpace(selectedVersion)) await LoadTrainingHistoryAsync(selectedVersion);
             _selectorsLoaded = true;
             AppLogger.Info($"People selector options ready: models={FaceModelOptions.Count}; histories={TrainingHistoryOptions.Count}; elapsedMs={started.ElapsedMilliseconds}");
         }
@@ -327,6 +342,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         StatusText = "模型空间已加载，正在后台加载人物分类数据…";
         AppLogger.Info($"People model options ready: count={FaceModelOptions.Count}; elapsedMs={initializationTimer.ElapsedMilliseconds}");
         await RefreshAsync();
+        ScheduleTrainingHistoryRefresh();
         if (_services.ServiceMode)
         {
             // Remote browsing is a read of the service's authoritative index.
@@ -605,6 +621,14 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         AppLogger.Info($"Face training history loaded: model={modelVersion}; local={history.Count}; remote={remoteOptions.Count}; currentGeneration={Volatile.Read(ref _modelSwitchGeneration)}; requestedGeneration={requestedGeneration}");
     }
 
+    private void ScheduleTrainingHistoryRefresh()
+    {
+        if (_backgroundTrainingHistory is { IsCompleted: false } || SelectedFaceModelVersion is not { Length: > 0 } model)
+            return;
+        _backgroundTrainingHistory = LoadTrainingHistoryAsync(model);
+        _backgroundTrainingHistory.Forget(exception => AppLogger.Warn($"People training history unavailable; errorType={exception.GetType().Name}"));
+    }
+
     private static IReadOnlyList<string> GetModelVersionAliases(string modelVersion)
         => [modelVersion];
 
@@ -820,15 +844,16 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         _pageLoadCancellation?.Cancel();
         var cancellation = _pageLoadCancellation = new CancellationTokenSource();
         var modelVersion = SelectedFaceModelVersion;
+        var showPendingFaces = loadFaces && DisplayedCollectionKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned;
         var snapshot = _services.ServiceMode
-            ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(loadFaces ? "pending" : "summary",
-                modelVersion, limit: 500, cancellationToken: cancellation.Token)
+            ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(showPendingFaces ? "pending" : "summary",
+                modelVersion, limit: showPendingFaces ? 5000 : 1, cancellationToken: cancellation.Token)
             : await UiWork.ReadSnapshotAsync("People.Refresh", _database, connection =>
             {
                 var reader = new VisionAnalysisRepository(connection);
                 return new GatewayPeopleBrowseSnapshot(
                     new PeopleService(connection).GetAll().ToArray(),
-                    loadFaces ? reader.GetUnassignedFaces(modelVersion: modelVersion).ToArray() : [],
+                    showPendingFaces ? reader.GetUnassignedFaces(5000, modelVersion).ToArray() : [],
                     reader.GetCandidateClusters(modelVersion).ToArray(),
                     reader.GetSuggestedPersonGroups(modelVersion).ToArray(),
                     reader.GetFaceWorkQueueCounts(modelVersion),
@@ -837,10 +862,15 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     string.IsNullOrWhiteSpace(modelVersion) ? [] : reader.GetFaceTrainingHistory(modelVersion));
             }, cancellation.Token);
         cancellation.Token.ThrowIfCancellationRequested();
+        _ignoredFaceCount = snapshot.IgnoredCount;
+        _unassignedFaceCount = snapshot.WorkQueue.Unassigned;
         AppLogger.Info($"People refresh snapshot: model={modelVersion}; faces={snapshot.Faces.Count}; candidates={snapshot.Clusters.Count}; suggestedGroups={snapshot.SuggestedGroups.Count}; partition={snapshot.Partition.Total}/{snapshot.Partition.Ignored}/{snapshot.Partition.Named}/{snapshot.Partition.Suggested}/{snapshot.Partition.Candidate}/{snapshot.Partition.Unassigned}");
 
         var displayedKind = DisplayedCollectionKind;
         var selectedPersonId = SelectedPerson?.Id;
+        var keepPerson = loadFaces && displayedKind == DisplayedFaceCollectionKind.NamedPerson
+            && selectedPersonId.HasValue && snapshot.People.Any(person => person.Id == selectedPersonId);
+        var keepPending = loadFaces && displayedKind == DisplayedFaceCollectionKind.Unassigned;
         var selectedCluster = SelectedCandidateCluster;
         var selectedSuggestedGroup = SelectedSuggestedPersonGroup;
         var snapshotCluster = snapshot.Clusters.FirstOrDefault(value => value.Id == selectedCluster?.Record.Id);
@@ -856,30 +886,26 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         if (!keepCluster) SelectedCandidateCluster = null;
         if (!keepGroup) SelectedSuggestedPersonGroup = null;
         SelectedFace = null;
-        if (!keepCluster && !keepGroup)
+        if (!keepCluster && !keepGroup && !keepPerson)
         {
             _personLoadCancellation?.Cancel();
             _clusterLoadCancellation?.Cancel();
             _collectionLoadCancellation?.Cancel();
             SelectedClusterFace = null;
-            SelectedDisplayedFace = null;
-            DisplayedFaces.Clear();
+            if (!keepPending)
+            {
+                SelectedDisplayedFace = null;
+                DisplayedFaces.Clear();
+            }
             AssignedFaces.Clear();
             PersonVideoFaces.Clear();
             SelectedClusterFaces.Clear();
         }
         var people = snapshot.People;
-        People.Clear();
-        foreach (var person in people) People.Add(person);
-        UnassignedFaces.Clear();
-        if (loadFaces)
+        if (!People.SequenceEqual(people))
         {
-            await UiWork.AddInBatchesAsync(snapshot.Faces, face =>
-                {
-                    var item = CreateFaceItem(face);
-                    UnassignedFaces.Add(item);
-                    _ = LoadFaceThumbnailAsync(item);
-                }, cancellation.Token);
+            People.Clear();
+            foreach (var person in people) People.Add(person);
         }
         if (keepCluster)
         {
@@ -897,7 +923,6 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     : null
             };
             CandidateClusters.Add(item);
-            _ = LoadClusterThumbnailAsync(item);
         }
         if (keepGroup)
         {
@@ -935,12 +960,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             restoredSuggestedGroup = new SuggestedPersonGroupViewModel(selectedSuggestedGroup.Record with { Faces = [] });
             SuggestedPersonGroups.Add(restoredSuggestedGroup);
         }
-        if (restoredPerson is not null) SelectedPerson = restoredPerson;
+        if (restoredPerson is not null && keepPerson)
+        {
+            _personLoadCancellation?.Cancel();
+            _personLoadCancellation?.Dispose();
+            _personLoadCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+            _suppressPersonSelectionLoad = true;
+            try { SelectedPerson = restoredPerson; }
+            finally { _suppressPersonSelectionLoad = false; }
+            await LoadPersonFacesAsync(restoredPerson, _personLoadCancellation.Token, preserveDisplayed: true);
+        }
+        else if (restoredPerson is not null) SelectedPerson = restoredPerson;
         else if (restoredSuggestedGroup is not null) SelectedSuggestedPersonGroup = restoredSuggestedGroup;
         else if (restoredCluster is not null) SelectedCandidateCluster = restoredCluster;
         else if (displayedKind == DisplayedFaceCollectionKind.Ignored) await ShowIgnoredFacesAsync();
-        else if (loadFaces && displayedKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned)
-            await ShowUnassignedFacesAsync();
+        else if (showPendingFaces && displayedKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned)
+            await ShowUnassignedFacesCoreAsync(collapseBursts: true, snapshot);
 
         static bool SameFaces(IReadOnlyList<UnassignedFaceRecord> current, IReadOnlyList<UnassignedFaceRecord>? incoming)
             => current.SequenceEqual(incoming ?? []);
@@ -950,15 +985,18 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private async Task RefreshPageAsync()
     {
         StatusText = "正在同步人物界面…";
-        await RefreshAsync();
-        if (!string.IsNullOrWhiteSpace(SelectedFaceModelVersion))
-            await LoadTrainingHistoryAsync(SelectedFaceModelVersion);
-        var ignored = _services.ServiceMode
-            ? (await _services.Gateway.GetPeopleBrowseSnapshotAsync("summary", SelectedFaceModelVersion, limit: 1)).IgnoredCount
-            : await UiWork.ReadSnapshotAsync("People.IgnoredCount", _database, reader => new VisionAnalysisRepository(reader).GetIgnoredFaceCount());
+        try { await RefreshAsync(); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception exception)
+        {
+            AppLogger.Error("People refresh failed", exception);
+            StatusText = "人物界面刷新失败，请重试";
+            return;
+        }
+        ScheduleTrainingHistoryRefresh();
         OnPropertyChanged(nameof(FaceModelSpaceText));
         StatusText = $"UI 已同步：{People.Count} 位人物，{CandidateClusters.Count} 个候选组，" +
-            $"{UnassignedFaces.Count} 张待分类，{ignored} 张不分类";
+            $"{_unassignedFaceCount} 张待分类，{_ignoredFaceCount} 张不分类";
     }
 
     [RelayCommand(CanExecute = nameof(CanAnalyzeAll))]
@@ -2393,7 +2431,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task ShowUnassignedFacesAsync() => ShowUnassignedFacesCoreAsync(collapseBursts: true);
 
-    private async Task ShowUnassignedFacesCoreAsync(bool collapseBursts)
+    private async Task ShowUnassignedFacesCoreAsync(bool collapseBursts, GatewayPeopleBrowseSnapshot? refreshSnapshot = null)
     {
         var stopwatch = Stopwatch.StartNew();
         AppLogger.Info("People pending-faces load started");
@@ -2401,13 +2439,16 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         SelectedPerson = null;
         SelectedCandidateCluster = null;
         DisplayedCollectionKind = DisplayedFaceCollectionKind.Unassigned;
-        DisplayedFaces.Clear();
-        DisplayedFacesTitle = "待分类人脸 · 正在加载…";
+        if (refreshSnapshot is null)
+        {
+            DisplayedFaces.Clear();
+            DisplayedFacesTitle = "待分类人脸 · 正在加载…";
+        }
         var cancellation = _collectionLoadCancellation = new CancellationTokenSource();
         var modelVersion = SelectedFaceModelVersion;
         try
         {
-            var snapshot = _services.ServiceMode
+            var snapshot = refreshSnapshot ?? (_services.ServiceMode
                 ? await _services.Gateway.GetPeopleBrowseSnapshotAsync("pending", modelVersion, limit: 5000, cancellationToken: cancellation.Token)
                 : await UiWork.ReadSnapshotAsync("People.Pending", _database, connection =>
                 {
@@ -2417,7 +2458,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                         reader.GetSuggestedPersonGroups(modelVersion), reader.GetFaceWorkQueueCounts(modelVersion),
                         reader.GetFacePartitionCounts(modelVersion ?? "insightface-arcface"), reader.GetIgnoredFaceCount(), reader.GetSummary(),
                         reader.GetFaceTrainingHistory(modelVersion ?? "insightface-arcface"));
-                }, cancellation.Token);
+                }, cancellation.Token));
             var records = snapshot.Faces;
             cancellation.Token.ThrowIfCancellationRequested();
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Unassigned) return;
@@ -2428,13 +2469,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 ? await BuildBurstAwareFaceItemsAsync(records, cancellation.Token)
                 : records.Select(CreateFaceItem).ToArray();
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Unassigned) return;
-            UnassignedFaces.Clear();
-            await UiWork.AddInBatchesAsync(items, item =>
+            if (refreshSnapshot is not null && DisplayedFaces.Count > 0 && _services.ServiceMode)
             {
-                UnassignedFaces.Add(item); DisplayedFaces.Add(item);
-                QueueDisplayedFaceThumbnail(item, cancellation.Token);
-                DisplayedFacesTitle = $"待分类人脸 · {DisplayedFaces.Count}/{items.Count}";
-            }, cancellation.Token, batchSize: 30);
+                UpdateDisplayedFaces(items);
+                UnassignedFaces.Clear();
+                foreach (var item in DisplayedFaces) UnassignedFaces.Add(item);
+            }
+            else
+            {
+                if (refreshSnapshot is not null) DisplayedFaces.Clear();
+                UnassignedFaces.Clear();
+                await UiWork.AddInBatchesAsync(items, item =>
+                {
+                    UnassignedFaces.Add(item); DisplayedFaces.Add(item);
+                    QueueDisplayedFaceThumbnail(item, cancellation.Token);
+                }, cancellation.Token, batchSize: 30);
+            }
             UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
             DisplayedFacesTitle = records.Count < snapshot.WorkQueue.Total
                 ? $"待处理人脸（已显示 {records.Count} / 共 {snapshot.WorkQueue.Total}）"
@@ -2708,24 +2758,23 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         _pageLoadCancellation?.Cancel();
         _pageLoadCancellation?.Dispose();
         _personLoadCancellation?.Cancel();
+        _personLoadCancellation?.Dispose();
         _clusterLoadCancellation?.Cancel();
         _clusterLoadCancellation?.Dispose();
         _collectionLoadCancellation?.Cancel();
         _collectionLoadCancellation?.Dispose();
+        DisplayedFaces.CollectionChanged -= OnDisplayedFacesChanged;
+        _displayedThumbnailCancellation.Cancel();
+        _displayedThumbnailCancellation.Dispose();
     }
 
-    private async Task LoadFaceThumbnailAsync(UnassignedFaceViewModel item)
+    public async Task LoadClusterThumbnailAsync(CandidateClusterViewModel item, CancellationToken cancellationToken)
     {
-        var image = await GetFaceThumbnailAsync(item.Record);
-        if (UnassignedFaces.Contains(item)) item.SetThumbnail(image.Path, image.Bitmap);
-    }
-
-
-    private async Task LoadClusterThumbnailAsync(CandidateClusterViewModel item)
-    {
+        if (item.RepresentativeThumbnailSource is not null) return;
         var representative = item.Faces.FirstOrDefault();
         if (representative is null) return;
-        var image = await GetFaceThumbnailAsync(representative);
+        var image = await GetFaceThumbnailAsync(representative, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (CandidateClusters.Contains(item)) item.SetRepresentativeThumbnail(image.Path, image.Bitmap);
     }
 
@@ -2768,7 +2817,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task LoadPersonFacesAsync(PersonSummary person, CancellationToken cancellationToken)
+    private async Task LoadPersonFacesAsync(PersonSummary person, CancellationToken cancellationToken, bool preserveDisplayed = false)
     {
         var loadStarted = Stopwatch.StartNew();
         AppLogger.Info($"People named-person load started: personId={person.Id}");
@@ -2790,14 +2839,26 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var faces = await LoadOrderedFacesAsync(_ => photos, cancellationToken);
             if (cancellationToken.IsCancellationRequested || SelectedPerson?.Id != person.Id) return;
             var items = await BuildBurstAwareFaceItemsAsync(faces, cancellationToken);
-            await UiWork.AddInBatchesAsync(items, item =>
+            cancellationToken.ThrowIfCancellationRequested();
+            if (preserveDisplayed && _services.ServiceMode)
+            {
+                UpdateDisplayedFaces(items);
+                AssignedFaces.Clear();
+                foreach (var item in DisplayedFaces) AssignedFaces.Add(item);
+            }
+            else
+            {
+                if (preserveDisplayed) { AssignedFaces.Clear(); DisplayedFaces.Clear(); }
+                await UiWork.AddInBatchesAsync(items, item =>
                 {
                     AssignedFaces.Add(item);
                     DisplayedFaces.Add(item);
                     QueueDisplayedFaceThumbnail(item, cancellationToken);
                 DisplayedFacesTitle = $"{person.DisplayName} · {AssignedFaces.Count} / {items.Count} 项";
                 }, cancellationToken);
-                DisplayedFacesTitle = $"{person.DisplayName} · {AssignedFaces.Count} 张人脸 · {CurrentClassificationModelLabel()}";
+            }
+            DisplayedFacesTitle = $"{person.DisplayName} · {AssignedFaces.Count} 张人脸 · {CurrentClassificationModelLabel()}";
+            PersonVideoFaces.Clear();
             if (_services.ServiceMode)
             {
                 foreach (var record in remoteVideos)
@@ -3031,46 +3092,90 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     public void ScheduleDisplayedFaceThumbnails(IEnumerable<int>? visibleIndices = null)
     {
-        if (visibleIndices is not null) _displayedVisibleIndices = visibleIndices.ToHashSet();
-        Volatile.Write(ref _displayedThumbnailRequestTicks, DateTime.UtcNow.Ticks);
+        if (visibleIndices is not null)
+        {
+            var next = visibleIndices.ToArray();
+            if (next.Length > 0 && _displayedVisibleIndices.Length > 0 && !next.Intersect(_displayedVisibleIndices).Any())
+            {
+                ResetDisplayedThumbnailRequests();
+            }
+            _displayedVisibleIndices = next;
+        }
         if (_displayedThumbnailWorker is null || _displayedThumbnailWorker.IsCompleted)
-            _displayedThumbnailWorker = LoadDisplayedFaceThumbnailsWhenIdleAsync();
+            _displayedThumbnailWorker = LoadViewportThumbnailsAsync(_displayedThumbnailCancellation.Token);
+    }
+
+    private void OnDisplayedFacesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
+    {
+        if (args.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Reset) return;
+        ResetDisplayedThumbnailRequests();
+        _displayedVisibleIndices = [];
+    }
+
+    private void ResetDisplayedThumbnailRequests()
+    {
+        _displayedThumbnailCancellation.Cancel();
+        _displayedThumbnailCancellation.Dispose();
+        _displayedThumbnailCancellation = new();
+        _displayedThumbnailWorker = null;
     }
 
     private void QueueDisplayedFaceThumbnail(UnassignedFaceViewModel item, CancellationToken cancellationToken = default)
     {
         if (item.HasThumbnail) return;
-        lock (_displayedThumbnailPending) _displayedThumbnailPending.Add(item);
         ScheduleDisplayedFaceThumbnails();
     }
 
-    private async Task LoadDisplayedFaceThumbnailsWhenIdleAsync()
+    private void UpdateDisplayedFaces(IReadOnlyList<UnassignedFaceViewModel> items)
+    {
+        var incoming = items.Select(item => item.FaceId).ToHashSet();
+        var existing = DisplayedFaces.ToDictionary(item => item.FaceId);
+        for (var index = DisplayedFaces.Count - 1; index >= 0; index--)
+            if (!incoming.Contains(DisplayedFaces[index].FaceId)) DisplayedFaces.RemoveAt(index);
+
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (existing.TryGetValue(item.FaceId, out var current) && current.Record == item.Record)
+            {
+                if (index < DisplayedFaces.Count && ReferenceEquals(DisplayedFaces[index], current)) continue;
+                DisplayedFaces.Move(DisplayedFaces.IndexOf(current), index);
+            }
+            else
+            {
+                if (current is not null) DisplayedFaces.Remove(current);
+                DisplayedFaces.Insert(index, item);
+            }
+        }
+        ScheduleDisplayedFaceThumbnails();
+    }
+
+    private async Task LoadViewportThumbnailsAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await Task.Delay(500);
-            while (true)
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            while (!cancellationToken.IsCancellationRequested)
             {
-                var remaining = Volatile.Read(ref _displayedThumbnailRequestTicks) + TimeSpan.TicksPerMillisecond * 500 - DateTime.UtcNow.Ticks;
-                if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }
-                UnassignedFaceViewModel[] pending;
-                lock (_displayedThumbnailPending)
+                var visible = _displayedVisibleIndices.Where(index => index >= 0 && index < DisplayedFaces.Count).ToArray();
+                var viewport = visible.Length == 0 ? Enumerable.Range(0, Math.Min(24, DisplayedFaces.Count)).ToArray() : visible;
+                if (viewport.Length == 0) return;
+                var pending = Pending(viewport);
+                if (pending.Length == 0)
                 {
-                    var visible = _displayedVisibleIndices
-                        .Where(index => index >= 0 && index < DisplayedFaces.Count)
-                        .Select(index => DisplayedFaces[index]);
-                    pending = visible.Concat(_displayedThumbnailPending)
-                        .Distinct()
-                        .Where(item => DisplayedFaces.Contains(item))
-                        .Where(item => !item.HasThumbnail && !item.IsThumbnailLoading && !item.ThumbnailLoadAttempted)
-                        .Take(8).ToArray();
-                    foreach (var item in pending) _displayedThumbnailPending.Remove(item);
+                    var next = viewport.Max() + 1;
+                    pending = Pending(Enumerable.Range(next, Math.Min(viewport.Length, DisplayedFaces.Count - next)));
                 }
                 if (pending.Length == 0) return;
-                await Task.WhenAll(pending.Select(item => LoadDisplayedFaceThumbnailAsync(item)));
+                await Task.WhenAll(pending.Select(item => LoadDisplayedFaceThumbnailAsync(item, cancellationToken)));
+                if (cancellationToken.IsCancellationRequested) return;
                 var missing = pending.Count(item => !item.HasThumbnail);
                 if (missing > 0) AppLogger.Warn($"People thumbnail batch completed: requested={pending.Length}; unavailable={missing}");
             }
+
+            UnassignedFaceViewModel[] Pending(IEnumerable<int> indices) => indices.Select(index => DisplayedFaces[index])
+                .Where(item => !item.HasThumbnail && !item.IsThumbnailLoading && !item.ThumbnailLoadAttempted)
+                .Take(6).ToArray();
         }
         catch (OperationCanceledException) { }
     }
@@ -3090,7 +3195,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (DisplayedFaces.Contains(item)) item.SetThumbnail(image.Path, image.Bitmap);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { item.ThumbnailLoadAttempted = false; }
         catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException or UnauthorizedAccessException)
         {
             AppLogger.Warn($"People thumbnail load failed: faceId={item.Record.FaceId}; errorType={exception.GetType().Name}");

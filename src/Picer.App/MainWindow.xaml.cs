@@ -109,7 +109,9 @@ public partial class MainWindow : Window
 
     private void PeopleFacesList_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
-        if (Math.Abs(e.VerticalChange) <= .01 && Math.Abs(e.HorizontalChange) <= .01) return;
+        if (Math.Abs(e.VerticalChange) <= .01 && Math.Abs(e.HorizontalChange) <= .01
+            && Math.Abs(e.ExtentHeightChange) <= .01 && Math.Abs(e.ViewportHeightChange) <= .01
+            && Math.Abs(e.ViewportWidthChange) <= .01) return;
         if (sender is not ListBox list) return;
         var panel = FindVisualChild<Controls.VirtualizingWrapPanel>(list);
         var range = panel?.GetViewportItemRange() ?? (-1, -1);
@@ -117,6 +119,33 @@ public partial class MainWindow : Window
             ? Enumerable.Range(range.First, Math.Max(0, range.Last - range.First + 1))
             : Enumerable.Empty<int>();
         _mainVm.People.ScheduleDisplayedFaceThumbnails(visible);
+    }
+
+    private async void CandidateThumbnail_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Image { DataContext: CandidateClusterViewModel cluster } image) return;
+        var cancellation = new CancellationTokenSource();
+        image.Tag = cancellation;
+        try
+        {
+            await Task.Delay(250, cancellation.Token);
+            await _mainVm.People.LoadClusterThumbnailAsync(cluster, cancellation.Token);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"Candidate face thumbnail unavailable; errorType={exception.GetType().Name}");
+        }
+        finally
+        {
+            if (ReferenceEquals(image.Tag, cancellation)) image.Tag = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private void CandidateThumbnail_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Image { Tag: CancellationTokenSource cancellation }) cancellation.Cancel();
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject

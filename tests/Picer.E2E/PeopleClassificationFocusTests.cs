@@ -1,7 +1,12 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Windows.Threading;
+using Picer.App;
 using Picer.App.ViewModels;
 using Picer.Core.Data;
+using Picer.Core.Gateway;
 using Picer.Core.Models;
 using Picer.Core.People;
 using Picer.Core.Vision;
@@ -10,6 +15,74 @@ namespace Picer.E2E;
 
 public sealed class PeopleClassificationFocusTests
 {
+    [Fact]
+    public async Task RemotePendingRefreshUsesOneSnapshotAndRetainsUnchangedFace()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "picer-remote-people-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    using var database = new PicerDatabase(Path.Combine(root, "index.db"));
+                    var people = new PeopleService(database);
+                    var repository = new VisionAnalysisRepository(database);
+                    using var handler = new PeopleSnapshotHandler();
+                    using var client = new HttpClient(handler) { BaseAddress = new Uri("https://picer.test/") };
+                    using var gateway = new HttpIndexGateway(client);
+                    using var viewModel = new PeopleViewModel(database, people, repository, null,
+                        new FaceThumbnailService(Path.Combine(root, "thumbs")), new FaceSuggestionEngine(repository, people),
+                        new UnknownFaceClusterer(repository), null, services: new ClientServices { ServiceMode = true, Gateway = gateway });
+                    await viewModel.RefreshPageCommand.ExecuteAsync(null);
+                    var first = Assert.Single(viewModel.DisplayedFaces);
+                    viewModel.SelectedDisplayedFace = first;
+                    Assert.Equal(1, handler.Requests);
+
+                    await viewModel.RefreshPageCommand.ExecuteAsync(null);
+
+                    Assert.Equal(2, handler.Requests);
+                    Assert.Equal(new long[] { 1, 2 }, viewModel.DisplayedFaces.Select(face => face.FaceId));
+                    Assert.Same(first, viewModel.DisplayedFaces[0]);
+                    Assert.Same(first, viewModel.SelectedDisplayedFace);
+                    completion.SetResult();
+                }
+                catch (Exception exception) { completion.SetException(exception); }
+                finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+            }));
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        try { await completion.Task.WaitAsync(TimeSpan.FromSeconds(45)); }
+        finally
+        {
+            thread.Join(TimeSpan.FromSeconds(3));
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+
+    private sealed class PeopleSnapshotHandler : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("/api/gateway/v1/people?view=pending&limit=5000", request.RequestUri!.PathAndQuery);
+            var faces = Enumerable.Range(1, ++Requests).Select(id => new UnassignedFaceRecord(id, id,
+                $"{id}.jpg", null, 0, new NormalizedFaceBox(0, 0, 1, 1), 1)).ToArray();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new GatewayPeopleBrowseSnapshot([], faces, [], [],
+                    new(faces.Length, 0, faces.Length), new(faces.Length, 0, 0, 0, 0, faces.Length), 0,
+                    new(faces.Length, faces.Length, 0, faces.Length), []))
+            });
+        }
+    }
+
     [Fact]
     public async Task ConfirmingFaces_PreservesTheSelectedSuggestionGroup()
     {
