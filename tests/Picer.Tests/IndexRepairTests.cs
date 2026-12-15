@@ -93,6 +93,21 @@ public sealed class IndexRepairTests : IDisposable
 
     public void Dispose()
     {
-        _db.Dispose(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(_root, true);
+        _db.Dispose();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        // A transient Windows sharing lock during teardown must not turn a
+        // successful repair assertion into a failed test. Persistent locks still fail.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(_root, true);
+                return;
+            }
+            catch (IOException exception) when (attempt < 8 && (exception.HResult & 0xffff) is 32 or 33)
+            {
+                Thread.Sleep(250);
+            }
+        }
     }
 }
