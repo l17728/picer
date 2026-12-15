@@ -11,3 +11,11 @@ Windows x64 自包含 Release 1.6.5 位于 `G:\picer\artifacts\face-conflicts-20
 隔离启动确认窗口响应、包内运行时和正常退出，结果位于构建根目录 `smoke/package-smoke-3920841f7b5f473f83bbff8c8c1fcf93/result.json`。Linux x64 自包含 IndexService 位于 `G:\picer\artifacts\face-conflicts-20261215\server\20261215T042636598Z\publish\Picer.IndexService`，SHA-256 为 `1f9fbb701b1dd669adf040899a030496dcf0a26a643f8da78ff07f528f847a5d`。对应部署包 `picer-index-20261215T042636598Z.zip` 的 SHA-256 为 `fa8e0ccb4109f214816a9b733a4315efd9398305bc8d9de9fba5754eaf50fcf5`。
 
 生产启用需配套更新 IndexService 和需要同步冲突复核状态的 GUI。此前的人脸人工编辑沿用既有表示；携带冲突复核标志的编辑需要新版客户端。
+
+## 生产验收
+
+生产 IndexService 部署 `20261215T042636598Z`，健康检查和远程构建标识均通过。5 个数据库的停写快照及旧可执行文件位于 `/opt/picer-index.backup-20261215T042636598Z`。首次尝试因磁盘预留不足在备份预检中停止，旧版服务自动恢复。将旧部署备份无损压缩为 `/opt/picer-index.backup-20261214T114844082Z.tar.gz`，逐文件与原目录比对通过后腾出空间。压缩包的 SHA-256 为 `25420aab82cd74f7cf99b90f71ecdba0c3fb7de6e54c54f74885b1756c37b7f9`。
+
+原分类作业续跑，三路配置及 10,000 次调用上限已复查，Relay 在线 1 台。部署后任务从成功 1,781 项继续到 1,788 项，失败 32 项，调用 3,216 次。重启后的运行中数量可包含尚未到期的旧租约。
+
+本机 GUI 正常切换到上述 Release，G 盘与开始菜单入口已更新，旧快捷方式备份在构建根目录 `shortcuts-before`。通过生产 UI Automation 核实「待确认推荐组」中显示「冲突人脸 · 0 张」，窗口响应正常。两种确认和撤销的写入路径已用隔离索引验证，生产验收未写入测试归属。
