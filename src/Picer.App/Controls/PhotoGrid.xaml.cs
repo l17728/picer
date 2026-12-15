@@ -49,6 +49,7 @@ public partial class PhotoGrid : UserControl
     public static readonly DependencyProperty OpenCommandProperty = DependencyProperty.Register(nameof(OpenCommand), typeof(ICommand), typeof(PhotoGrid));
     public static readonly DependencyProperty ShowInExplorerCommandProperty = DependencyProperty.Register(nameof(ShowInExplorerCommand), typeof(ICommand), typeof(PhotoGrid));
     public static readonly DependencyProperty ShowDetailsCommandProperty = DependencyProperty.Register(nameof(ShowDetailsCommand), typeof(ICommand), typeof(PhotoGrid));
+    public static readonly DependencyProperty EditDescriptionCommandProperty = DependencyProperty.Register(nameof(EditDescriptionCommand), typeof(ICommand), typeof(PhotoGrid));
     public static readonly DependencyProperty EditLocationCommandProperty = DependencyProperty.Register(nameof(EditLocationCommand), typeof(ICommand), typeof(PhotoGrid));
     public static readonly DependencyProperty EditTagsCommandProperty = DependencyProperty.Register(nameof(EditTagsCommand), typeof(ICommand), typeof(PhotoGrid));
     public static readonly DependencyProperty DetectFacesCommandProperty = DependencyProperty.Register(nameof(DetectFacesCommand), typeof(ICommand), typeof(PhotoGrid));
@@ -65,6 +66,7 @@ public partial class PhotoGrid : UserControl
     public ICommand? OpenCommand { get => (ICommand?)GetValue(OpenCommandProperty); set => SetValue(OpenCommandProperty, value); }
     public ICommand? ShowInExplorerCommand { get => (ICommand?)GetValue(ShowInExplorerCommandProperty); set => SetValue(ShowInExplorerCommandProperty, value); }
     public ICommand? ShowDetailsCommand { get => (ICommand?)GetValue(ShowDetailsCommandProperty); set => SetValue(ShowDetailsCommandProperty, value); }
+    public ICommand? EditDescriptionCommand { get => (ICommand?)GetValue(EditDescriptionCommandProperty); set => SetValue(EditDescriptionCommandProperty, value); }
     public ICommand? EditLocationCommand { get => (ICommand?)GetValue(EditLocationCommandProperty); set => SetValue(EditLocationCommandProperty, value); }
     public ICommand? EditTagsCommand { get => (ICommand?)GetValue(EditTagsCommandProperty); set => SetValue(EditTagsCommandProperty, value); }
     public ICommand? DetectFacesCommand { get => (ICommand?)GetValue(DetectFacesCommandProperty); set => SetValue(DetectFacesCommandProperty, value); }
@@ -200,6 +202,11 @@ public partial class PhotoGrid : UserControl
     private void Open_Click(object sender, RoutedEventArgs e) => Execute(OpenCommand);
     private void Explorer_Click(object sender, RoutedEventArgs e) => Execute(ShowInExplorerCommand);
     private void Details_Click(object sender, RoutedEventArgs e) => Execute(ShowDetailsCommand);
+    private void EditDescription_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is ImageItemViewModel photo && EditDescriptionCommand?.CanExecute(photo) == true)
+            EditDescriptionCommand.Execute(photo);
+    }
     private void EditLocation_Click(object sender, RoutedEventArgs e) => Execute(EditLocationCommand);
     private void EditTags_Click(object sender, RoutedEventArgs e) => Execute(EditTagsCommand);
     private void DetectFaces_Click(object sender, RoutedEventArgs e)
@@ -211,6 +218,8 @@ public partial class PhotoGrid : UserControl
     {
         var video = SelectedItem is ImageItemViewModel { IsVideo: true };
         DetailsMenuItem.Header = video ? "查看视频信息" : "查看图片信息";
+        EditDescriptionMenuItem.IsEnabled = !video && SelectedItem is ImageItemViewModel photo
+            && EditDescriptionCommand?.CanExecute(photo) == true;
         OpenMenuItem.Header = video ? "播放视频" : "打开图片";
         EditLocationMenuItem.IsEnabled = !video;
         EditTagsMenuItem.IsEnabled = !video;

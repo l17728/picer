@@ -479,9 +479,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             $"文件创建时间：{(record.CreatedUtc??record.ModifiedUtc).ToLocalTime():yyyy-MM-dd HH:mm:ss}";
         try
         {
-        var description=await UiWork.ReadSnapshotAsync("Photo.Context", _db, reader => new CloudVisionRepository(reader).GetLatestCompleted(record.Id)?.Result.Summary,cancellation.Token);
+        var description=await UiWork.ReadSnapshotAsync("Photo.Context", _db, reader => new CloudVisionRepository(reader).GetLatestCompleted(record.Id)?.Result,cancellation.Token);
         if(cancellation.IsCancellationRequested)return;
-        var descriptionText=string.IsNullOrWhiteSpace(description)?"":"    描述："+description;
+        var descriptionText=string.IsNullOrWhiteSpace(description?.Summary)?"":"    描述："+description.Summary;
+        if (description?.ManualPeople is { Count: > 0 } people)
+            descriptionText += "    人物：" + string.Join("、", people);
         SelectedPhotoContext=$"{time}    拍摄地点：无GPS信息{descriptionText}";
         if(!GeoPlaceResolver.TryParseCoordinates(record.Gps,out var latitude,out var longitude))return;
         try{var place=await _geocoder.ReverseAsync(latitude,longitude,cancellation.Token);if(!cancellation.IsCancellationRequested)SelectedPhotoContext=$"{time}    拍摄地点：{place?.DisplayName??$"{latitude:F5}, {longitude:F5}"}{descriptionText}";}
@@ -1212,6 +1214,39 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private async Task EditPhotoDescriptionAsync(ImageItemViewModel? item)
+    {
+        if (item is null || item.IsVideo) return;
+        var photo = item.Record;
+        try
+        {
+            var current = await UiWork.ReadSnapshotAsync("Photo.EditDescription", _db,
+                reader => new CloudVisionRepository(reader).GetLatestCompleted(photo.Id)?.Result);
+            var editor = new EditPhotoDescriptionWindow(current?.Summary ?? "", current?.ManualPeople ?? [],
+                (text, names) => UiWork.RunDatabaseAsync("Photo.SaveDescription",
+                    () => new CloudVisionRepository(_db).SaveManualDescription(photo, text, names)))
+                { Owner = Application.Current.MainWindow };
+            if (editor.ShowDialog() != true) return;
+            _services.QueueImmediateRemoteSync("照片描述与人物编辑");
+            if (SelectedImage?.Record.Id == photo.Id)
+                await UpdateSelectedPhotoContextAsync(photo);
+            StatusText = "照片描述与人物已保存";
+            if (_services.ServiceMode && _services.SyncClient is { } sync)
+            {
+                try { await sync.PushDescriptionsAsync(_db); }
+                catch (Exception)
+                {
+                    StatusText = "照片描述已保存在本机，正在等待照片空间同步";
+                }
+            }
+        }
+        catch (Exception)
+        {
+            StatusText = "无法打开照片描述编辑窗口";
+        }
+    }
+
+    [RelayCommand]
     private async Task EditSelectedLocationAsync()
     {
         var images = (SelectedImages.Count > 0
@@ -1442,11 +1477,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Cloud: new CloudVisionRepository(reader).GetLatestCompleted(record.Id),
             People: new Picer.Core.People.PeopleService(reader).GetConfirmedPersonNamesForImage(record.Id)));
         var cloud = detail.Cloud;
-        var markedPeople = detail.People;
-        var peopleText = markedPeople.Count == 0 ? "无已标记人物" : string.Join("、", markedPeople);
-        var cloudText = cloud is not null
-            ? $"\n\nAI 描述（{cloud.Value.Provider} / {cloud.Value.ModelVersion}）：{cloud.Value.Result.Summary}"
-            : "\n\nAI 描述：尚未分析";
+        var markedPeople = detail.People.Concat(cloud?.Result.ManualPeople ?? [])
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var peopleText = markedPeople.Length == 0 ? "无已标记人物" : string.Join("、", markedPeople);
+        var cloudText = cloud switch
+        {
+            { Provider: CloudVisionRepository.ManualDescriptionProvider } manual => $"\n\n手工描述：{manual.Result.Summary}",
+            { } generated => $"\n\nAI 描述（{generated.Provider} / {generated.ModelVersion}）：{generated.Result.Summary}",
+            _ => "\n\nAI 描述：尚未分析"
+        };
 
         var hasCoordinates = GeoPlaceResolver.TryParseCoordinates(record.Gps, out var latitude, out var longitude);
         if (hasCoordinates) locationText = $"{latitude:F6}, {longitude:F6}";

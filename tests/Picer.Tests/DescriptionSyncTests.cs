@@ -38,6 +38,34 @@ public sealed class DescriptionSyncTests
     }
 
     [Fact]
+    public void ManualPhotoDescriptionSurvivesSyncAndLaterGeneratedDescriptions()
+    {
+        using var server = new PicerDatabase(":memory:");
+        using var client = new PicerDatabase(":memory:");
+        var serverPhoto = SeedPhoto(server);
+        var clientPhoto = SeedPhoto(client, Epoch(server));
+        client.EnableDescriptionSync = true;
+        var descriptions = new CloudVisionRepository(client);
+        descriptions.SaveManualDescription(clientPhoto, "Manual description", ["Example person", " Example person "]);
+        var uploaded = Assert.Single(client.ReadDescriptionOutboxPage(0, client.DescriptionOutboxHighWater())).Item;
+        Assert.Equal(uploaded.OperationId, server.AcceptDescriptionUpload(uploaded).OperationId);
+
+        var serverDescriptions = new CloudVisionRepository(server);
+        serverDescriptions.Save(serverPhoto, Model, "", "generated", Result("New generated description"));
+        var result = serverDescriptions.GetLatestCompleted(serverPhoto.Id)!.Value.Result;
+        Assert.Equal("Manual description", result.Summary);
+        Assert.Equal("Example person", Assert.Single(result.ManualPeople!));
+        Assert.Contains("Example person", result.SearchTerms);
+        Assert.Equal("Manual description", serverDescriptions.GetLatestCompleted([serverPhoto.Id])[serverPhoto.Id].Result.Summary);
+        Assert.Empty(server.GetAllMirroredFaces());
+
+        descriptions.SaveManualDescription(clientPhoto, "", ["Another person"]);
+        var second = client.ReadDescriptionOutboxPage(0, client.DescriptionOutboxHighWater()).Last().Item;
+        Assert.Equal(second.OperationId, server.AcceptDescriptionUpload(second).OperationId);
+        Assert.Equal("Another person", Assert.Single(serverDescriptions.GetLatestCompleted(serverPhoto.Id)!.Value.Result.ManualPeople!));
+    }
+
+    [Fact]
     public void DescriptionUploadRequiresIndexWritePermission()
     {
         Assert.Equal("index.write", Picer.IndexService.Identity.SpaceRoutePermissions.RequiredScope("POST", "/api/sync/v2/descriptions"));

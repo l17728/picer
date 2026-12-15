@@ -180,6 +180,7 @@
             <ListBox.ContextMenu>
                 <ContextMenu Opened="ContextMenu_Opened">
                     <MenuItem x:Name="DetailsMenuItem" Header="查看图片信息" Click="Details_Click"/>
+                    <MenuItem x:Name="EditDescriptionMenuItem" Header="编辑照片描述与人物…" Click="EditDescription_Click"/>
                     <MenuItem Header="查看同一照片的所有位置…" Click="ContentReferences_Click"/>
                     <MenuItem x:Name="EditLocationMenuItem" Header="编辑地点…" Click="EditLocation_Click"/>
                     <MenuItem x:Name="EditTagsMenuItem" Header="编辑标签…" Click="EditTags_Click"/>

@@ -30,7 +30,8 @@ public sealed record CloudVisionResult(
     IReadOnlyList<string> SearchTerms,
     string? LocationDisplayName = null,
     string LocationSource = "none",
-    CloudVisionUsage? Usage = null);
+    CloudVisionUsage? Usage = null,
+    IReadOnlyList<string>? ManualPeople = null);
 
 public sealed record CloudVisionUsage(long InputTokens, long OutputTokens, decimal EstimatedCostYuan);
 

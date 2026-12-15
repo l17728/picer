@@ -277,6 +277,7 @@
                                         SelectedInfoText="{Binding SelectedPhotoContext}"
                                         OpenCommand="{Binding OpenSelectedCommand}"
                                         ShowDetailsCommand="{Binding ShowImageInfoCommand}"
+                                        EditDescriptionCommand="{Binding EditPhotoDescriptionCommand}"
                                         EditLocationCommand="{Binding EditSelectedLocationCommand}"
                                         EditTagsCommand="{Binding EditSelectedTagsCommand}"
                                         ShowInExplorerCommand="{Binding ShowInExplorerCommand}"
@@ -356,6 +357,7 @@
                                     SelectedInfoText="{Binding SelectedPhotoContext}"
                                     OpenCommand="{Binding OpenSelectedCommand}"
                                     ShowDetailsCommand="{Binding ShowImageInfoCommand}"
+                                    EditDescriptionCommand="{Binding EditPhotoDescriptionCommand}"
                                     EditLocationCommand="{Binding EditSelectedLocationCommand}"
                                     EditTagsCommand="{Binding EditSelectedTagsCommand}"
                                     ShowInExplorerCommand="{Binding ShowInExplorerCommand}"/>

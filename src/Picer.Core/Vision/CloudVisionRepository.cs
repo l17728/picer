@@ -157,17 +157,43 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
         string? reason, CloudVisionResult result, string? requestId = null)
     {
         Billing.Record(requestId ?? Guid.NewGuid().ToString("N"), analyzer, result.Usage);
+        SaveCompleted(image, analyzer.Provider, analyzer.ModelVersion, analyzer.PromptVersion, locationFingerprint, reason, result);
+    }
+
+    public const string ManualDescriptionProvider = "manual";
+
+    public void SaveManualDescription(ImageRecord image, string summary, IEnumerable<string> people)
+    {
+        summary = summary.Trim();
+        var names = people.Select(name => name.Trim()).Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (summary.Length == 0) summary = string.Join("、", names);
+        if (summary.Length > 8000 || names.Length > 100 || names.Any(name => name.Length > 100)
+            || summary.Length == 0)
+            throw new ArgumentException("请输入描述或人物姓名，描述最多 8000 字，每个姓名最多 100 字。");
+        var previous = GetLatestCompleted(image.Id)?.Result ?? new CloudVisionResult("", [], [], [], []);
+        var previousNames = previous.ManualPeople ?? [];
+        var searchTerms = (previous.SearchTerms ?? []).Except(previousNames, StringComparer.OrdinalIgnoreCase)
+            .Concat(names).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        SaveCompleted(image, ManualDescriptionProvider, "user", "v1", "", "manual_photo_description",
+            previous with { Summary = summary, ManualPeople = names, SearchTerms = searchTerms, Usage = null });
+    }
+
+    private void SaveCompleted(ImageRecord image, string provider, string model, string prompt, string locationFingerprint,
+        string? reason, CloudVisionResult result)
+    {
         using var transaction = database.BeginTransaction();
         var current = database.GetImage(image.Id);
         if (current is null || current.FileSize != image.FileSize || current.ModifiedUtc != image.ModifiedUtc ||
             (image.ContentSha256 ?? image.Sha256) is { } hash && !hash.Equals(current.ContentSha256 ?? current.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("description_media_changed");
-        Upsert(image, analyzer, locationFingerprint, "completed", reason, result.Summary,
+        Upsert(image, provider, model, prompt, locationFingerprint, "completed", reason, result.Summary,
             JsonSerializer.Serialize(result), null);
-        _textIndex.UpsertImage(image, [image.Path, image.Camera, image.Gps, image.TakenUtc?.ToString("O"), result.Summary,
-            .. (result.Scenes ?? []), .. (result.Activities ?? []), .. (result.Objects ?? []), .. (result.SearchTerms ?? [])],
-            $"cloud:{analyzer.Provider}:{analyzer.ModelVersion}:{analyzer.PromptVersion}", transaction);
-        database.QueuePhotoDescription(image.Id, analyzer.Provider);
+        var indexed = provider == ManualDescriptionProvider ? result : GetLatestCompleted(image.Id)?.Result ?? result;
+        _textIndex.UpsertImage(image, [image.Path, image.Camera, image.Gps, image.TakenUtc?.ToString("O"), indexed.Summary,
+            .. (indexed.Scenes ?? []), .. (indexed.Activities ?? []), .. (indexed.Objects ?? []), .. (indexed.SearchTerms ?? [])],
+            $"cloud:{provider}:{model}:{prompt}", transaction);
+        database.QueuePhotoDescription(image.Id, provider);
         transaction.Commit();
     }
 
@@ -198,7 +224,7 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
             SELECT provider,model_version,prompt_version,result_json
             FROM cloud_vision_analyses
             WHERE image_id=$image AND status='completed' AND result_json IS NOT NULL
-            ORDER BY updated_utc DESC,provider ASC LIMIT 1
+            ORDER BY (provider='manual') DESC,updated_utc DESC,provider ASC LIMIT 1
             """);
         command.Parameters.AddWithValue("$image", imageId);
         using var reader = command.ExecuteReader();
@@ -220,7 +246,7 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
         using var command = database.Command("""
             WITH ranked AS (
                 SELECT image_id,provider,model_version,prompt_version,result_json,
-                    ROW_NUMBER() OVER(PARTITION BY image_id ORDER BY updated_utc DESC,provider ASC) AS position
+                    ROW_NUMBER() OVER(PARTITION BY image_id ORDER BY (provider='manual') DESC,updated_utc DESC,provider ASC) AS position
                 FROM cloud_vision_analyses WHERE status='completed' AND result_json IS NOT NULL
                     AND image_id IN (SELECT value FROM json_each($ids)))
             SELECT image_id,provider,model_version,prompt_version,result_json FROM ranked WHERE position=1
@@ -242,8 +268,13 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
 
     private void Upsert(ImageRecord image, ICloudVisionAnalyzer analyzer, string locationFingerprint,
         string status, string? reason, string? summary, string? resultJson, string? errorCode)
+        => Upsert(image, analyzer.Provider, analyzer.ModelVersion, analyzer.PromptVersion, locationFingerprint,
+            status, reason, summary, resultJson, errorCode);
+
+    private void Upsert(ImageRecord image, string provider, string model, string prompt, string locationFingerprint,
+        string status, string? reason, string? summary, string? resultJson, string? errorCode)
     {
-        database.ArchiveCurrentPhotoDescription(image.Id, analyzer.Provider);
+        database.ArchiveCurrentPhotoDescription(image.Id, provider);
         using var command = database.Command("""
             INSERT INTO cloud_vision_analyses(image_id,provider,model_version,prompt_version,
               source_file_size,source_modified_utc,location_fingerprint,status,reason,summary,result_json,error_code,updated_utc,
@@ -256,7 +287,7 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
               error_code=excluded.error_code,updated_utc=excluded.updated_utc,input_tokens=excluded.input_tokens,
               output_tokens=excluded.output_tokens,estimated_cost_yuan=excluded.estimated_cost_yuan
             """);
-        AddIdentity(command, image, analyzer, locationFingerprint);
+        AddIdentity(command, image, provider, model, prompt, locationFingerprint);
         command.Parameters.AddWithValue("$status", status);
         command.Parameters.AddWithValue("$reason", (object?)reason ?? DBNull.Value);
         command.Parameters.AddWithValue("$summary", (object?)summary ?? DBNull.Value);
@@ -277,11 +308,15 @@ public sealed partial class CloudVisionRepository(PicerDatabase database)
 
     private static void AddIdentity(Microsoft.Data.Sqlite.SqliteCommand command, ImageRecord image,
         ICloudVisionAnalyzer analyzer, string locationFingerprint)
+        => AddIdentity(command, image, analyzer.Provider, analyzer.ModelVersion, analyzer.PromptVersion, locationFingerprint);
+
+    private static void AddIdentity(Microsoft.Data.Sqlite.SqliteCommand command, ImageRecord image,
+        string provider, string model, string prompt, string locationFingerprint)
     {
         command.Parameters.AddWithValue("$image", image.Id);
-        command.Parameters.AddWithValue("$provider", analyzer.Provider);
-        command.Parameters.AddWithValue("$model", analyzer.ModelVersion);
-        command.Parameters.AddWithValue("$prompt", analyzer.PromptVersion);
+        command.Parameters.AddWithValue("$provider", provider);
+        command.Parameters.AddWithValue("$model", model);
+        command.Parameters.AddWithValue("$prompt", prompt);
         command.Parameters.AddWithValue("$size", image.FileSize);
         command.Parameters.AddWithValue("$modified", image.ModifiedUtc.ToUniversalTime().ToString("o"));
         command.Parameters.AddWithValue("$location", locationFingerprint);
