@@ -26,3 +26,8 @@ Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/g
 
 - 18 项照片人物焦点与视频详情桌面回归通过。照片专项模拟首次请求暂时失败，随后后台重试收到冲突回执，验证界面自动解除隐藏并提示复核。
 - 正式 GUI 来自隔离构建提交 `aa9bbfd`，路径为 `G:/picer/artifacts/photo-face-replay-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `C2FE183DD02898B01BF26B04DAEB1389C45D97DACE15AA230D030A2303A12724`。主窗口和开始菜单入口已核对。继续使用现有 IndexService 接口。
+
+## 照片人脸撤销顺序
+
+- 12 项核心测试和 8 项桌面回归通过，覆盖导入竞争、待提交视频命名与照片撤销并存，以及人物页焦点和重启恢复。
+- 正式 GUI 来自隔离构建提交 `b49287a`，路径为 `G:/picer/artifacts/photo-undo-order-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `3AC309E7D3CEC4875CA6F46F97180EF01C9CC58F46807191763E151C07783D19`。开始菜单已切换，现用 IndexService 无需升级。
