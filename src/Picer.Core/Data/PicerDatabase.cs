@@ -8,7 +8,7 @@ namespace Picer.Core.Data;
 
 public sealed partial class PicerDatabase : IDisposable
 {
-    public const int CurrentSchemaVersion = 94;
+    public const int CurrentSchemaVersion = 95;
     private readonly SqliteConnection _conn;
     private readonly string _connectionString;
     private readonly FileStream? _lifetimeLease;
@@ -1594,6 +1594,8 @@ public sealed partial class PicerDatabase : IDisposable
             ArchiveDescriptionSnapshot(new GatewayMetadata([], [], [], [], [], [], [], GetAllMirroredVideoSummaries(),
                 CloudVisionAnalyses: GetAllMirroredCloudVisionAnalyses()));
         }
+        if (schemaVersion < 95)
+            MigrateFaceClassificationOutbox();
         }
         catch
         {

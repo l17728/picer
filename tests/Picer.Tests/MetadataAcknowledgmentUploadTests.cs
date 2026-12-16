@@ -2,11 +2,57 @@ using System.Net;
 using System.Net.Http.Json;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
+using Picer.Core.People;
 
 namespace Picer.Tests;
 
 public sealed class MetadataAcknowledgmentUploadTests
 {
+    [Fact]
+    public async Task FaceClassificationRestartResendsUnacknowledgedOperationWithSameId()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-outbox-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "mirror.db");
+        try
+        {
+            string? firstId = null;
+            using (var db = new PicerDatabase(path))
+            using (var sync = new IndexSyncClient(new HttpClient(new Handler(request =>
+            {
+                firstId = Assert.Single(request.Headers.GetValues("X-Picer-Face-Operation"));
+                throw new HttpRequestException("lost_response");
+            })) { BaseAddress = new Uri("https://fixture.invalid/") }, accountMode: true))
+            {
+                db.SaveMirrorCheckpoint(new("face-epoch", 0, 0));
+                await Assert.ThrowsAsync<HttpRequestException>(() =>
+                    sync.ClassifyFacesAsync(db, new FaceClassificationChange([1], "ignore")));
+                Assert.NotNull(db.NextFaceClassification());
+            }
+            using var reopened = new PicerDatabase(path);
+            using var resumed = new IndexSyncClient(new HttpClient(new Handler(async request =>
+            {
+                Assert.Equal(firstId, Assert.Single(request.Headers.GetValues("X-Picer-Face-Operation")));
+                Assert.Equal("face-epoch", Assert.Single(request.Headers.GetValues("X-Picer-Mirror-Epoch")));
+                Assert.EndsWith("/classify-durable", request.RequestUri!.AbsolutePath);
+                var change = await request.Content!.ReadFromJsonAsync<FaceClassificationChange>();
+                Assert.Equal(new long[] { 1 }, change!.FaceIds);
+                return new(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new FaceClassificationChangeResult(1, "fixture-undo", []))
+                };
+            })) { BaseAddress = new Uri("https://fixture.invalid/") }, accountMode: true);
+            await resumed.ResumeFaceClassificationAsync(reopened);
+            Assert.Null(reopened.NextFaceClassification());
+            Assert.Equal("fixture-undo", reopened.GetLastFaceClassificationUndo("face-epoch"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+    }
+
     [Fact]
     public async Task AccountRestartDoesNotUploadDurablyAcknowledgedEditsAgain()
     {

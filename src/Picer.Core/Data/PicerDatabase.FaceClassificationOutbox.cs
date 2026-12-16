@@ -1,0 +1,124 @@
+using Microsoft.Data.Sqlite;
+
+namespace Picer.Core.Data;
+
+public sealed partial class PicerDatabase
+{
+    private void MigrateFaceClassificationOutbox()
+    {
+        using var transaction = BeginTransaction();
+        using var command = Command("""
+            CREATE TABLE face_classification_outbox(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL UNIQUE,
+                epoch TEXT NOT NULL, route TEXT NOT NULL, payload TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending', attempted INTEGER NOT NULL DEFAULT 0,
+                changed INTEGER NOT NULL DEFAULT 0, undo_token TEXT);
+            CREATE INDEX ix_face_classification_outbox_pending ON face_classification_outbox(state,seq);
+            CREATE TABLE face_classification_receipts(
+                epoch TEXT NOT NULL, device_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+                payload_hash TEXT NOT NULL, response TEXT NOT NULL,
+                PRIMARY KEY(epoch,device_id,operation_id));
+            PRAGMA user_version=95;
+            """);
+        command.Transaction = transaction;
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public string EnqueueFaceClassification(string id, string epoch, string route, string payload)
+    {
+        using var transaction = BeginTransaction();
+        using var command = Command("""
+            INSERT INTO face_classification_outbox(operation_id,epoch,route,payload)
+            SELECT $id,$epoch,$route,$payload WHERE NOT EXISTS (
+                SELECT 1 FROM face_classification_outbox
+                WHERE epoch=$epoch AND route=$route AND payload=$payload AND state='pending');
+            SELECT operation_id FROM face_classification_outbox
+            WHERE epoch=$epoch AND route=$route AND payload=$payload AND state='pending' ORDER BY seq LIMIT 1;
+            """);
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        command.Parameters.AddWithValue("$route", route);
+        command.Parameters.AddWithValue("$payload", payload);
+        var queuedId = (string?)command.ExecuteScalar() ?? throw new InvalidOperationException("face_operation_not_queued");
+        transaction.Commit();
+        return queuedId;
+    }
+
+    public (string Id, string Epoch, string Route, string Payload)? NextFaceClassification()
+    {
+        using var command = Command("""
+            SELECT operation_id,epoch,route,payload FROM face_classification_outbox WHERE state='pending' ORDER BY seq LIMIT 1
+            """);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)) : null;
+    }
+
+    public bool MarkFaceClassificationAttempted(string id)
+    {
+        using var command = Command("""
+            UPDATE face_classification_outbox SET attempted=1 WHERE operation_id=$id AND state='pending'
+            """);
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteNonQuery() == 1;
+    }
+
+    public void CompleteFaceClassification(string id, string? undoToken, bool needsReview, int changed = 0)
+    {
+        using var command = Command("""
+            UPDATE face_classification_outbox SET state=$state,undo_token=$undo,changed=$changed WHERE operation_id=$id
+            """);
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$state", needsReview ? "review" : "saved");
+        command.Parameters.AddWithValue("$undo", (object?)undoToken ?? DBNull.Value);
+        command.Parameters.AddWithValue("$changed", changed);
+        command.ExecuteNonQuery();
+    }
+
+    public (int Changed, string? UndoToken)? GetSavedFaceClassification(string id)
+    {
+        using var command = Command("""
+            SELECT changed,undo_token FROM face_classification_outbox WHERE operation_id=$id AND state='saved'
+            """);
+        command.Parameters.AddWithValue("$id", id);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1)) : null;
+    }
+
+    public string? GetLastFaceClassificationUndo(string epoch)
+    {
+        using var command = Command("""
+            SELECT undo_token FROM face_classification_outbox
+            WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state='pending')
+            AND seq > COALESCE((SELECT MAX(seq) FROM face_classification_outbox
+                WHERE epoch=$epoch AND route='undo-classification' AND state IN ('saved','pending')),0)
+            ORDER BY seq DESC LIMIT 1
+            """);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        return command.ExecuteScalar() as string;
+    }
+
+    public bool CancelLastUnsentFaceClassification(string epoch)
+    {
+        using var command = Command("""
+            UPDATE face_classification_outbox SET state='canceled'
+            WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending'))
+              AND state='pending' AND attempted=0 AND route='classify'
+            """);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        return command.ExecuteNonQuery() == 1;
+    }
+
+    public (int Pending, int Review) GetFaceClassificationQueueCounts()
+    {
+        using var command = Command("""
+            SELECT count(*) FILTER (WHERE state='pending'),count(*) FILTER (WHERE state='review')
+            FROM face_classification_outbox
+            """);
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return (reader.GetInt32(0), reader.GetInt32(1));
+    }
+}

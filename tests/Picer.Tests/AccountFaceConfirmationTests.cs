@@ -98,21 +98,31 @@ public sealed class AccountFaceConfirmationTests
             Assert.Equal(confirmed.Person.Id, person.Id);
             Assert.Equal(1, person.ConfirmedFaceCount);
 
-            async Task<HttpResponseMessage> PostClassificationAsync<T>(DeviceAccountClient client, string route, T data)
+            async Task<HttpResponseMessage> PostClassificationAsync<T>(DeviceAccountClient client, string route, T data,
+                string? operationId = null)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, "api/sync/v2/people/" + route)
                     { Content = JsonContent.Create(data) };
                 request.Headers.Add("X-Picer-Mirror-Epoch", epoch);
+                if (operationId is not null) request.Headers.Add("X-Picer-Face-Operation", operationId);
                 return await client.SpaceClient.SendAsync(request, token);
             }
 
             var ignore = new FaceClassificationChange([1], "ignore");
             using var noPermission = await PostClassificationAsync(reader, "classify", ignore);
             Assert.Equal(HttpStatusCode.Forbidden, noPermission.StatusCode);
-            using var ignored = await PostClassificationAsync(editor, "classify", ignore);
+            var operationId = Guid.NewGuid().ToString("N");
+            using var ignored = await PostClassificationAsync(editor, "classify-durable", ignore, operationId);
             ignored.EnsureSuccessStatusCode();
             var result = await ignored.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
             Assert.NotNull(result?.UndoToken);
+            using var replay = await PostClassificationAsync(editor, "classify-durable", ignore, operationId);
+            var replayResult = await replay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.Equal(result!.UndoToken, replayResult?.UndoToken);
+            Assert.Equal(result.Changed, replayResult?.Changed);
+            using var mismatchedReplay = await PostClassificationAsync(editor, "classify-durable",
+                new FaceClassificationChange([1], "unassign"), operationId);
+            Assert.Equal(HttpStatusCode.Conflict, mismatchedReplay.StatusCode);
             using (var database = new PicerDatabase(databasePath))
                 Assert.Equal("ignored", Assert.Single(database.GetFaceReviewDecisions()).State);
 

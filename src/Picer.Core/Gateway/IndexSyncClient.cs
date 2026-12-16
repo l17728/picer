@@ -248,12 +248,14 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
         finally { _metadataSyncGate.Release(); }
     }
 
-    private async Task<HttpResponseMessage> PostMirrorEditAsync<T>(string path, T payload, PicerDatabase database, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> PostMirrorEditAsync<T>(string path, T payload, PicerDatabase database, CancellationToken cancellationToken,
+        string? faceOperationId = null, string? faceOperationEpoch = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(payload, options: Json) };
         if (accountMode)
-            request.Headers.Add("X-Picer-Mirror-Epoch", database.GetMirrorCheckpoint()?.Epoch
+            request.Headers.Add("X-Picer-Mirror-Epoch", faceOperationEpoch ?? database.GetMirrorCheckpoint()?.Epoch
                 ?? throw new InvalidOperationException("remote_baseline_required"));
+        if (faceOperationId is not null) request.Headers.Add("X-Picer-Face-Operation", faceOperationId);
         return await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 

@@ -44,8 +44,15 @@ public static partial class AppServices
     /// <summary>Resume a previously persisted reconciliation after GUI startup.</summary>
     public static void ResumeRemoteMirrorReconciliation()
     {
-        if (ServiceMode && File.Exists(MirrorReconciliationMarkerPath))
+        if (ServiceMode && (File.Exists(MirrorReconciliationMarkerPath) || HasPendingFaceClassification()))
             QueueRemoteMirrorReconciliation("startup pending marker");
+    }
+
+    private static bool HasPendingFaceClassification()
+    {
+        if (SyncClient is not { UsesAccountSpace: true }) return false;
+        using var connection = Db.OpenIndependentConnection();
+        return connection.NextFaceClassification() is not null;
     }
 
     private static async Task RunRemoteMirrorReconciliationAsync()

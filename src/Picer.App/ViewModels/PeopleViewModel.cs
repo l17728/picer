@@ -846,6 +846,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var modelVersion = SelectedFaceModelVersion;
         var showPendingFaces = loadFaces && DisplayedCollectionKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned;
         GatewayPeopleBrowseSnapshot snapshot;
+        (int Pending, int Review) classificationQueue = default;
         long classificationAtRead;
         while (true)
         {
@@ -868,6 +869,14 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                         reader.GetIgnoredFaceCount(), reader.GetSummary(),
                         string.IsNullOrWhiteSpace(modelVersion) ? [] : reader.GetFaceTrainingHistory(modelVersion));
                 }, cancellation.Token);
+            if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true })
+            {
+                classificationQueue = await Task.Run(() =>
+                {
+                    using var reader = _database.OpenIndependentConnection();
+                    return reader.GetFaceClassificationQueueCounts();
+                }, cancellation.Token);
+            }
             cancellation.Token.ThrowIfCancellationRequested();
             if (classificationAtRead == _faceClassificationSequence && _pendingFaceClassifications == 0) break;
             AppLogger.Info($"People workflow refresh retried: revisionAtRead={classificationAtRead}; revisionAfterRead={_faceClassificationSequence}; pending={_pendingFaceClassifications}");
@@ -953,6 +962,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             SuggestedPersonGroups.Add(new SuggestedPersonGroupViewModel(group));
         }
         UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
+        if (classificationQueue.Pending > 0 || classificationQueue.Review > 0)
+            UnassignedSummary += $" · 分类操作待提交 {classificationQueue.Pending} / 需复核 {classificationQueue.Review}";
         FacePartitionSummary = $"人脸分区 · 总 {snapshot.Partition.Total} = 不分类 {snapshot.Partition.Ignored} + 已命名 {snapshot.Partition.Named} + 待确认 {snapshot.Partition.Suggested} + 待命名 {snapshot.Partition.Candidate} + 待分类 {snapshot.Partition.Unassigned}";
         if (!snapshot.Partition.IsConserved)
             AppLogger.Error($"人脸分区数量不守恒：model={modelVersion}; total={snapshot.Partition.Total}; ignored={snapshot.Partition.Ignored}; named={snapshot.Partition.Named}; suggested={snapshot.Partition.Suggested}; candidate={snapshot.Partition.Candidate}; unassigned={snapshot.Partition.Unassigned}");
@@ -2337,7 +2348,6 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private long _faceClassificationSequence;
     private int _pendingFaceClassifications;
     private FaceClassificationUndo? _localClassificationUndo;
-    private string? _remoteClassificationUndo;
 
     private async Task<int?> TryApplyReversibleClassificationAsync(FaceClassificationChange change)
     {
@@ -2354,15 +2364,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     AppLogger.Info($"People classification fallback: operation={operation}; reason=no-account-sync");
                     return null;
                 }
-                FaceClassificationChangeResult result;
-                try { result = await sync.ClassifyFacesAsync(_database, change); }
-                catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound)
-                {
-                    AppLogger.Info($"People classification fallback: operation={operation}; reason=endpoint-unavailable");
-                    return null;
-                }
+                var result = await sync.ClassifyFacesAsync(_database, change);
                 AppLogger.Info($"People classification acknowledged: operation={operation}; changed={result.Changed}");
-                if (result.UndoToken is not null) _remoteClassificationUndo = result.UndoToken;
                 return result.Changed;
             }
             var receipt = await UiWork.RunDatabaseAsync("People.ApplyClassification",
@@ -2375,6 +2378,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         catch (Exception exception)
         {
             AppLogger.Warn($"People classification failed: operation={operation}; errorType={exception.GetType().Name}");
+            if (_services.ServiceMode) AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
             throw;
         }
         finally
@@ -2394,10 +2398,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
         try
         {
-            if (_services.ServiceMode && _remoteClassificationUndo is { } token && _services.SyncClient is { } sync)
+            if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true } sync)
             {
+                using var connection = _database.OpenIndependentConnection();
+                var epoch = connection.GetMirrorCheckpoint()?.Epoch;
+                if (epoch is not null && connection.CancelLastUnsentFaceClassification(epoch))
+                {
+                    StatusText = "已取消尚未发送的人脸分类";
+                    return;
+                }
+                var token = epoch is null ? null : connection.GetLastFaceClassificationUndo(epoch);
+                if (token is null)
+                {
+                    StatusText = "没有可撤销的人脸分类，待确认的操作会继续同步";
+                    return;
+                }
                 await sync.UndoFaceClassificationAsync(_database, token);
-                _remoteClassificationUndo = null;
             }
             else if (!_services.ServiceMode && _localClassificationUndo is { } receipt)
             {
@@ -2411,14 +2427,16 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 StatusText = "当前窗口没有可撤销的人脸分类";
                 return;
             }
-            await RefreshAsync();
-            StatusText = "已撤销上一次人脸分类";
         }
         catch (Exception exception)
         {
+            if (_services.ServiceMode) AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
             StatusText = $"撤销人脸分类未完成：{exception.Message}";
+            return;
         }
         finally { _faceClassificationGate.Release(); }
+        await RefreshAsync();
+        StatusText = "已撤销上一次人脸分类";
     }
 
     public async Task IgnoreFacesAsync(IReadOnlyCollection<UnassignedFaceViewModel> faces)

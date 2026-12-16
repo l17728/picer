@@ -133,7 +133,8 @@ public sealed partial class SpaceSyncApi(AccountStore accounts) : IDisposable
                     return Results.StatusCode(403);
                 if (path is "/api/sync/v1/metadata-edits" or "/api/sync/v1/face-review-decisions" or "/api/sync/v2/people/confirm-new")
                     return ApplyMirrorEdit(context, path, payload, database);
-                if (path is "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification")
+                if (path is "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification"
+                    or "/api/sync/v2/people/classify-durable" or "/api/sync/v2/people/undo-classification-durable")
                     return current.Kind == "gui"
                         ? ApplyFaceClassification(context, path, payload, database, current)
                         : Results.StatusCode(403);

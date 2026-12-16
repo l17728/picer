@@ -422,6 +422,16 @@ public static partial class AppServices
         }
         if (SyncClient is not null && publishPendingEdits)
         {
+            if (ServiceMode)
+            {
+                try { await SyncClient.ResumeFaceClassificationAsync(Db, cancellationToken).ConfigureAwait(false); }
+                catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    AppLogger.Warn("Face classification publication is pending; errorType=" + exception.GetType().Name);
+                    if (requireMetadataSync) throw;
+                    QueueRemoteMirrorReconciliation("remote mirror sync failed");
+                }
+            }
             try { await SyncClient.PushDescriptionsAsync(Db, cancellationToken).ConfigureAwait(false); }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or InvalidDataException)
             { AppLogger.Warn("Description publication is pending; errorType=" + exception.GetType().Name); if (requireMetadataSync) throw; }
