@@ -24,7 +24,9 @@ public sealed partial class ClassificationModel(
     {
         if (!configuration.Enabled) throw new InvalidOperationException("classification_not_enabled");
         authorizeNetwork?.Invoke(context.Actor);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         var jpeg = await readVerifiedJpeg(context.Image, cancellationToken).ConfigureAwait(false);
+        var mediaMs = timer.ElapsedMilliseconds;
         if (jpeg.Length is < 4 or > 8 * 1024 * 1024 || jpeg[0] != 0xff || jpeg[1] != 0xd8)
             throw new InvalidDataException("classification_media_unavailable");
         var fingerprint = ClassificationInputFingerprint.Compute(context.Input);
@@ -85,9 +87,16 @@ public sealed partial class ClassificationModel(
             payload["seed"] = context.RetryIncompleteOutput ? 42 + Math.Max(1, context.JobCallNumber) : 42;
         }
         authorizeNetwork?.Invoke(context.Actor);
+        var beforeSendMs = timer.ElapsedMilliseconds;
         var response = await send(configuration, JsonSerializer.SerializeToUtf8Bytes(payload), cancellationToken).ConfigureAwait(false);
+        var modelMs = timer.ElapsedMilliseconds - beforeSendMs;
         if (Encoding.UTF8.GetByteCount(response) > MaximumTransportBytes) throw new InvalidDataException("classification_transport_too_large");
-        var content = OpenAiCompatibleCloudVisionAnalyzer.ExtractResponseContent(response);
+        var (content, finishReason, completionTokens, done) = OpenAiCompatibleCloudVisionAnalyzer.ExtractResponse(response);
+        if (finishReason == "length")
+        {
+            Picer.Core.Logging.AppLogger.Warn($"Classification output reached model limit; completionTokens={completionTokens}; maxTokens={payload["max_tokens"]}; streamDone={done}");
+            throw new InvalidDataException("classification_output_truncated");
+        }
         if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("classification_empty_response");
         if (Encoding.UTF8.GetByteCount(content) > MaximumContentBytes) throw new InvalidDataException("classification_response_too_large");
         ClassificationResult result;
@@ -95,7 +104,7 @@ public sealed partial class ClassificationModel(
         catch (JsonException exception)
         {
             var trimmed = content.Trim();
-            Picer.Core.Logging.AppLogger.Warn($"Classification JSON diagnostic; responseBytes={Encoding.UTF8.GetByteCount(content)}; startsWithJson={trimmed.StartsWith('{')}; endsWithJson={trimmed.EndsWith('}')}; hasThinkOpen={content.Contains("<think>", StringComparison.OrdinalIgnoreCase)}; hasThinkClose={content.Contains("</think>", StringComparison.OrdinalIgnoreCase)}; jsonLine={exception.LineNumber}; jsonByte={exception.BytePositionInLine}");
+            Picer.Core.Logging.AppLogger.Warn($"Classification JSON diagnostic; responseBytes={Encoding.UTF8.GetByteCount(content)}; finishReason={finishReason ?? "missing"}; completionTokens={completionTokens}; maxTokens={payload["max_tokens"]}; streamDone={done}; startsWithJson={trimmed.StartsWith('{')}; endsWithJson={trimmed.EndsWith('}')}; hasThinkOpen={content.Contains("<think>", StringComparison.OrdinalIgnoreCase)}; hasThinkClose={content.Contains("</think>", StringComparison.OrdinalIgnoreCase)}; jsonLine={exception.LineNumber}; jsonByte={exception.BytePositionInLine}");
             throw;
         }
         ClassificationOutputValidator.Validate(result, context, taxonomy);
@@ -104,6 +113,7 @@ public sealed partial class ClassificationModel(
         if (!review && candidates.Length > 0 && (result.Proposals.Count == 0 && !result.Labels.Any(label => label.Support == "supported")
             || result.Labels.Count(label => label.Support == "supported" && label.LabelId.StartsWith("environment.season.", StringComparison.Ordinal)) >= 3))
             throw new InvalidDataException("classification_output_incomplete");
+        Picer.Core.Logging.AppLogger.Info($"Classification model output validated; retry={context.RetryIncompleteOutput}; mediaMs={mediaMs}; modelMs={modelMs}; finishReason={finishReason ?? "missing"}; completionTokens={completionTokens}");
         return result with { VisuallyReviewed = review, PrimarySubjectReviewed = review && context.ReviewEmpty };
     }
 
@@ -117,7 +127,7 @@ public sealed partial class ClassificationModel(
             properties = new
             {
                 labelId = new { type = "string", @enum = eligible.Select(label => label.Id) },
-                cue = new { type = "string", minLength = 1, maxLength = 96 },
+                cue = new { type = "string", minLength = 1, maxLength = retry ? 96 : 48 },
                 support = new { type = "string", @enum = new[] { "supported", "uncertain", "conflicting" } },
                 evidenceIds = strings
             },
@@ -131,7 +141,7 @@ public sealed partial class ClassificationModel(
             properties = new
             {
                 surface = new { type = "string", @enum = surfaces },
-                observation = new { type = "string", maxLength = 160 },
+                observation = new { type = "string", maxLength = retry ? 160 : 80 },
                 schemaVersion = new { type = "string", @enum = new[] { "classification-sparse-v1" } },
                 inputFingerprint = new { type = "string", @enum = new[] { fingerprint } },
                 evaluatedAll = new { type = "boolean" },
@@ -326,6 +336,7 @@ public sealed partial class ClassificationModel(
         {"surface":"先判断实际载体","observation":"画面所见","schemaVersion":"classification-sparse-v1","inputFingerprint":"照抄 inputFingerprint",
         "evaluatedAll":true,"labels":[{"labelId":"实际符合的 ID","cue":"可见依据","support":"supported","evidenceIds":["image:current"]}],"proposals":[]}
         同一个标签只出现一次。只有核对完候选标签才写 evaluatedAll:true。
+        observation 用一句短句。cue 只写支持当前标签的可见特征，尽量控制在 20 个字以内。
         """;
 
     private const string ProposalInstructions = """

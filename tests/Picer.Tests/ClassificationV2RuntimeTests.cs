@@ -35,6 +35,31 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ModelTokenLimitUsesExistingReviewRetryWithoutPublishing(bool streaming)
+    {
+        Add("truncated.jpg");
+        var job = Start();
+        var response = streaming
+            ? "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n\n"
+                + "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n"
+                + "data: {\"choices\":[],\"usage\":{\"completion_tokens\":2048}}\n\ndata: [DONE]\n\n"
+            : "{\"choices\":[{\"message\":{\"content\":\"{\"},\"finish_reason\":\"length\"}]}";
+        var model = new ClassificationModel((_, _) => Task.FromResult(new byte[] { 255, 216, 255, 217 }),
+            (_, _, _) => Task.FromResult(response));
+        var worker = new ClassificationWorker(_db.OpenIndependentConnection, model);
+
+        Assert.True(await worker.ProcessOneAsync(default));
+        Assert.Equal(0, _repo.Job(job.Id).Succeeded);
+        Assert.Equal(1, _repo.Job(job.Id).Pending);
+        using (var query = _db.Command("SELECT error_code FROM classification_v2_work"))
+            Assert.Equal("classification_output_truncated", query.ExecuteScalar());
+        using (var ready = _db.Command("UPDATE classification_v2_work SET retry_after=NULL")) ready.ExecuteNonQuery();
+        Assert.True(_repo.Claim()!.RetryIncompleteOutput);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task InvalidOrSaturatedLabelGroupsRetryBeforePublishing(bool saturated)
     {
         Add("review.jpg");

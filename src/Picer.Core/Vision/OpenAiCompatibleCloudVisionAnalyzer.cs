@@ -108,11 +108,15 @@ public sealed class OpenAiCompatibleCloudVisionAnalyzer : ICloudVisionAnalyzer, 
     }
 
     internal static string? ExtractResponseContent(string text)
+        => ExtractResponse(text).Content;
+
+    internal static (string? Content, string? FinishReason, int? CompletionTokens, bool Done) ExtractResponse(string text)
     {
         using var envelope = TryParseJson(text);
-        return envelope is not null
-            ? envelope.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()
-            : ExtractStreamContent(text);
+        if (envelope is null) return ExtractStreamResponse(text);
+        var root = envelope.RootElement;
+        var choice = root.GetProperty("choices")[0];
+        return (choice.GetProperty("message").GetProperty("content").GetString(), FinishReason(choice), CompletionTokens(root), true);
     }
 
     private static JsonDocument? TryParseJson(string text)
@@ -121,9 +125,15 @@ public sealed class OpenAiCompatibleCloudVisionAnalyzer : ICloudVisionAnalyzer, 
     }
 
     private static string? ExtractStreamContent(string text)
+        => ExtractStreamResponse(text).Content;
+
+    private static (string? Content, string? FinishReason, int? CompletionTokens, bool Done) ExtractStreamResponse(string text)
     {
         var builder = new StringBuilder();
         var eventName = "";
+        string? finishReason = null;
+        int? completionTokens = null;
+        var done = false;
         foreach (var line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             if (line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
@@ -132,11 +142,13 @@ public sealed class OpenAiCompatibleCloudVisionAnalyzer : ICloudVisionAnalyzer, 
                 continue;
             }
             var payload = line.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? line[5..].Trim() : line.Trim();
-            if (payload is "[DONE]" or "") continue;
+            if (payload == "[DONE]") { done = true; continue; }
+            if (payload.Length == 0) continue;
             try
             {
                 using var chunk = JsonDocument.Parse(payload);
                 var root = chunk.RootElement;
+                completionTokens = CompletionTokens(root) ?? completionTokens;
                 if (eventName.Equals("error", StringComparison.OrdinalIgnoreCase) ||
                     root.TryGetProperty("error", out _))
                 {
@@ -149,6 +161,7 @@ public sealed class OpenAiCompatibleCloudVisionAnalyzer : ICloudVisionAnalyzer, 
                     continue;
                 }
                 var choice = choices[0];
+                finishReason = FinishReason(choice) ?? finishReason;
                 if (choice.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var value)) builder.Append(value.GetString());
                 else if (choice.TryGetProperty("message", out var message) && message.TryGetProperty("content", out var full)) builder.Append(full.GetString());
             }
@@ -156,8 +169,20 @@ public sealed class OpenAiCompatibleCloudVisionAnalyzer : ICloudVisionAnalyzer, 
             catch (JsonException) { }
             finally { eventName = ""; }
         }
-        return builder.Length == 0 ? null : builder.ToString();
+        return (builder.Length == 0 ? null : builder.ToString(), finishReason, completionTokens, done);
     }
+
+    private static string? FinishReason(JsonElement choice) => choice.TryGetProperty("finish_reason", out var value)
+        && value.ValueKind == JsonValueKind.String ? value.GetString() switch
+        {
+            "stop" => "stop", "length" => "length", "max_tokens" => "length", "content_filter" => "content_filter",
+            "tool_calls" => "tool_calls", _ => "other"
+        } : null;
+
+    private static int? CompletionTokens(JsonElement root) => root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object
+        && usage.TryGetProperty("completion_tokens", out var value) && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt32(out var count) && count >= 0 ? count : null;
 
     private static string TryGetSafeErrorCode(JsonElement root)
     {

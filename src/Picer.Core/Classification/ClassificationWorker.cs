@@ -61,7 +61,8 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
         or System.Text.Json.JsonException
         || IsTransientMediaFailure(exception)
         || exception is InvalidDataException invalid && invalid.Message is "classification_output_invalid"
-            or "classification_empty_needs_review" or "classification_output_incomplete" or "classification_evidence_invalid" or "classification_proposal_invalid";
+            or "classification_empty_needs_review" or "classification_output_incomplete" or "classification_output_truncated"
+            or "classification_evidence_invalid" or "classification_proposal_invalid";
 
     private static bool IsTransientMediaFailure(Exception exception) => exception is IOException io && io.Message is
         "media_agent_offline" or "media_agent_disconnected" or "media_channel_busy" or "media_pool_invalidated"
