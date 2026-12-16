@@ -108,16 +108,21 @@ public sealed partial class PicerDatabase
             ? edit with { Field=System.Text.Json.JsonSerializer.Serialize(System.Text.Json.JsonSerializer.Deserialize<string[]>(edit.Field)) } : NormalizeFaceManualEdit(edit)).ToArray();
     }
 
-    public IReadOnlyList<MetadataEdit> MergeMetadataEdits(IReadOnlyList<MetadataEdit> edits, bool applyOnlyChangedFields = false)
+    public IReadOnlyList<MetadataEdit> MergeMetadataEdits(IReadOnlyList<MetadataEdit> edits, bool applyOnlyChangedFields = false,
+        IReadOnlyList<MetadataEdit>? submitted = null)
     {
         using var transaction = BeginTransaction();
-        var result = MergeMetadataEditsInTransaction(edits, transaction, applyOnlyChangedFields);
+        var submittedVideoReviews = submitted?.Where(edit => edit.Kind is "video-face-state" or "video-face-rejection")
+            .ToDictionary(edit => edit.OperationId);
+        var result = MergeMetadataEditsInTransaction(edits, transaction, applyOnlyChangedFields,
+            submittedVideoReviews: submittedVideoReviews);
         transaction.Commit();
         return result;
     }
 
     public IReadOnlyList<MetadataEdit> MergeMetadataEditsInTransaction(IReadOnlyList<MetadataEdit> edits, SqliteTransaction transaction,
-        bool applyOnlyChangedFields=false,string? importedPublisher=null)
+        bool applyOnlyChangedFields=false,string? importedPublisher=null,
+        IReadOnlyDictionary<string, MetadataEdit>? submittedVideoReviews = null)
     {
         var accepted = new List<MetadataEdit>();
         foreach (var edit in edits)
@@ -136,6 +141,17 @@ public sealed partial class PicerDatabase
                     if (bound.ServerVersion > 0 && current.ServerVersion == 0)
                     {
                         if (bound.ServerVersion <= current.BaseVersion) continue;
+                        // An acknowledgement for this device's own in-flight write
+                        // advances the baseline of a newer local edit to the same field.
+                        if (current.OperationId != bound.OperationId &&
+                            submittedVideoReviews?.TryGetValue(bound.OperationId, out var submitted) == true &&
+                            submitted.Kind == bound.Kind && submitted.EntityId == bound.EntityId && submitted.Field == bound.Field &&
+                            current.BaseVersion == submitted.BaseVersion &&
+                            string.CompareOrdinal(current.UpdatedUtc, submitted.UpdatedUtc) > 0)
+                        {
+                            SaveMetadataEdit(current with { BaseVersion = bound.ServerVersion }, transaction, force: true);
+                            continue;
+                        }
                         if (current.OperationId != bound.OperationId && current.Value != bound.Value
                             && !IsImportedMetadataOperation(current.OperationId,importedPublisher,transaction))
                             SaveMetadataConflict(current, bound, transaction);

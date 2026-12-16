@@ -62,11 +62,28 @@ public sealed class VideoFaceCausalTests : IDisposable
         server.UpsertMirroredVideoMetadata(new GatewayMetadata([],[],[]) with
             { VideoKeyframes=[new(10,1,0,"",0)],VideoFaces=[_face] });
         _database.SaveMirrorCheckpoint(new("video-face-epoch", 0, 0));
-        using var sync = new IndexSyncClient(new HttpClient(new VideoFaceAckHandler(server))
+        var firstAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sync = new IndexSyncClient(new HttpClient(new VideoFaceAckHandler(server, async cancellationToken =>
+        {
+            firstAccepted.TrySetResult();
+            await releaseFirst.Task.WaitAsync(cancellationToken);
+        }))
             { BaseAddress = new Uri("https://fixture.invalid/") }, accountMode: true);
         _timeline.Confirm(11, 1);
-        await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
-        _timeline.Confirm(11, 2);
+        var first = sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
+        try
+        {
+            await firstAccepted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            _timeline.Confirm(11, 2);
+        }
+        finally { releaseFirst.TrySetResult(); }
+        await first;
+        Assert.Equal(2L, Assert.Single(_database.GetAllMirroredVideoFaces()).AssignedPersonId);
+        var pending = Assert.Single(_database.GetPendingMetadataEdits(), edit => edit.Kind == "video-face-state");
+        Assert.Equal(2L, PicerDatabase.ParseFaceManualState(pending.Value).PersonId);
+        Assert.True(pending.BaseVersion > 0);
+        Assert.Empty(_database.GetMetadataEditConflicts());
         await sync.PublishVideoFaceAssignmentsAsync(_database, [11]);
         Assert.Equal(2, Assert.Single(server.GetAllMirroredVideoFaces()).AssignedPersonId);
         _timeline.ClearManualAssignment(11);
@@ -77,7 +94,7 @@ public sealed class VideoFaceCausalTests : IDisposable
         Assert.Equal(2, Assert.Single(server.GetAllMirroredVideoFaces()).AssignedPersonId);
     }
 
-    private sealed class VideoFaceAckHandler(PicerDatabase server) : HttpMessageHandler
+    private sealed class VideoFaceAckHandler(PicerDatabase server, Func<CancellationToken, Task> beforeResponse) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -85,7 +102,9 @@ public sealed class VideoFaceCausalTests : IDisposable
             var edits = (await request.Content!.ReadFromJsonAsync<MetadataEdit[]>(cancellationToken: cancellationToken))!;
             Assert.NotEmpty(edits);
             Assert.All(edits, edit => Assert.StartsWith("video-face-", edit.Kind));
-            return new(HttpStatusCode.OK) { Content = JsonContent.Create(server.AcceptMetadataEdits(edits)) };
+            var accepted = server.AcceptMetadataEdits(edits);
+            await beforeResponse(cancellationToken);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(accepted) };
         }
     }
 

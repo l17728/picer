@@ -35,12 +35,13 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
     }
 
     private async Task MergeMetadataAsync(PicerDatabase database, IReadOnlyList<MetadataEdit> edits,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IReadOnlyList<MetadataEdit>? submitted = null)
     {
         // Do not hold SQLite's sole writer for an entire cold-start snapshot.
         // Each batch commits before yielding the shared UI database scheduler.
         foreach (var batch in edits.Chunk(MergeBatchSize))
-            await WriteDatabaseAsync(() => database.MergeMetadataEdits(batch, applyOnlyChangedFields: true),
+            await WriteDatabaseAsync(() => database.MergeMetadataEdits(batch, applyOnlyChangedFields: true,
+                    submitted: accountMode ? submitted : null),
                 cancellationToken).ConfigureAwait(false);
     }
 
@@ -206,7 +207,7 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
                 response.EnsureSuccessStatusCode();
                 var winners = await response.Content.ReadFromJsonAsync<MetadataEdit[]>(Json, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidDataException("服务端未返回人脸确认回执。");
-                await MergeMetadataAsync(independent, winners, cancellationToken).ConfigureAwait(false);
+                await MergeMetadataAsync(independent, winners, cancellationToken, batch).ConfigureAwait(false);
                 var accepted = winners.ToLookup(edit => (edit.Kind, edit.EntityId, edit.Field, edit.Value));
                 unconfirmed |= batch.Any(edit => !accepted.Contains((edit.Kind, edit.EntityId, edit.Field, edit.Value)));
             }
@@ -232,7 +233,7 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
                 response.EnsureSuccessStatusCode();
                 var winners = await response.Content.ReadFromJsonAsync<MetadataEdit[]>(Json, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("metadata_ack_missing");
-                await MergeMetadataAsync(independent, winners, cancellationToken).ConfigureAwait(false);
+                await MergeMetadataAsync(independent, winners, cancellationToken, batch).ConfigureAwait(false);
                 foreach (var winner in winners) acknowledged.Add(winner.OperationId);
             }
             var remote = await ResilientJsonRead.RunAsync(async token =>
