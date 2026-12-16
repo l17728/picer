@@ -1092,22 +1092,30 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
             command.Parameters.AddWithValue("$id", id);
             using var reader = command.ExecuteReader();
             if (!reader.Read()) return Results.NotFound();
-            var image = db.GetImage(reader.GetInt64(0));
-            if (image is null) return Results.NotFound();
+            var imageId = reader.GetInt64(0);
             var box = new NormalizedFaceBox((float)reader.GetDouble(1), (float)reader.GetDouble(2), (float)reader.GetDouble(3), (float)reader.GetDouble(4));
-            Stream? original = File.Exists(image.Path) ? File.OpenRead(image.Path) : null;
-            if (original is null)
+            reader.Close();
+            var image = db.GetImage(imageId);
+            if (image is null) return Results.NotFound();
+            var faceKey = "face-jpeg-v1:" + System.Text.Json.JsonSerializer.Serialize(new
             {
-                var key = $"photo:{agentId}:{image.Sha256 ?? image.Path}:{image.FileSize}:{image.ModifiedUtc.Ticks}:1600";
-                var bytes = await mediaPreviews.GetAsync(key, token => MediaAssetResults.PreviewAsync(agents, agentId, IndexApiHandlers.NormalizeAgentPath(image.Path), 1600, token), cancellationToken);
-                original = new MemoryStream(bytes, writable: false);
-            }
-            if (original is null) return Results.NotFound();
-            await using (original)
+                agentId, image.Path, image.Sha256, image.FileSize, image.ModifiedUtc, box.X, box.Y, box.Width, box.Height
+            });
+            var thumbnail = await mediaPreviews.GetOptionalAsync(faceKey, async token =>
             {
-                var crop = FaceThumbnailCropper.Crop(original, box, cancellationToken);
-                return crop is null ? Results.NotFound() : Results.Stream(crop, "image/jpeg");
-            }
+                Stream? original = File.Exists(image.Path) ? File.OpenRead(image.Path) : null;
+                if (original is null)
+                {
+                    var key = $"photo:{agentId}:{image.Sha256 ?? image.Path}:{image.FileSize}:{image.ModifiedUtc.Ticks}:1600";
+                    var bytes = await mediaPreviews.GetAsync(key, previewToken => MediaAssetResults.PreviewAsync(
+                        agents, agentId, IndexApiHandlers.NormalizeAgentPath(image.Path), 1600, previewToken), token);
+                    original = new MemoryStream(bytes, writable: false);
+                }
+                await using var source = original;
+                using var crop = FaceThumbnailCropper.Crop(source, box, token);
+                return crop?.ToArray();
+            }, cancellationToken);
+            return thumbnail is null ? Results.NotFound() : Results.File(thumbnail, "image/jpeg");
         });
         app.MapGet("/api/gateway/v1/video-thumbs/{id:long}", async (long id, string? agentId, HttpContext context, CancellationToken cancellationToken) =>
         {

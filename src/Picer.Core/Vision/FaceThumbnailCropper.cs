@@ -4,7 +4,7 @@ namespace Picer.Core.Vision;
 
 public static class FaceThumbnailCropper
 {
-    public static Stream? Crop(Stream source, NormalizedFaceBox box, CancellationToken cancellationToken = default)
+    public static MemoryStream? Crop(Stream source, NormalizedFaceBox box, CancellationToken cancellationToken = default)
     {
         try
         {

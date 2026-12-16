@@ -8,7 +8,11 @@ public sealed class MediaPreviewCache(long capacity = 64L * 1024 * 1024)
     private readonly Dictionary<string, (byte[] Bytes, DateTime Expires, LinkedListNode<string> Node)> _items = new();
     private readonly LinkedList<string> _lru = new();
     private long _bytes, _generation;
-    public async Task<byte[]> GetAsync(string key, Func<CancellationToken, Task<byte[]>> factory, CancellationToken token)
+    public async Task<byte[]> GetAsync(string key, Func<CancellationToken, Task<byte[]>> factory, CancellationToken token) =>
+        (await GetOptionalAsync(key, async cancellationToken => await factory(cancellationToken).ConfigureAwait(false), token)
+            .ConfigureAwait(false))!;
+
+    public async Task<byte[]?> GetOptionalAsync(string key, Func<CancellationToken, Task<byte[]?>> factory, CancellationToken token)
     {
         using var trace = Picer.Core.Logging.AnalysisTrace.Current is null ? null : new Picer.Core.Logging.MediaReadTrace("preview-cache");
         token.ThrowIfCancellationRequested();
@@ -28,6 +32,7 @@ public sealed class MediaPreviewCache(long capacity = 64L * 1024 * 1024)
                 if (TryGet(key) is { } cached) { trace?.Mark("shared_hit", cached.Length); return cached; }
             }
             var bytes = await factory(token).ConfigureAwait(false);
+            if (bytes is null) return null;
             trace?.Mark("generated", bytes.Length);
             if (bytes.LongLength > Math.Min(capacity, 8 * 1024 * 1024)) throw new IOException("media_preview_too_large");
             token.ThrowIfCancellationRequested();

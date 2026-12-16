@@ -506,6 +506,34 @@ public sealed class MediaStreamingTests
     }
 
     [Fact]
+    public async Task FaceThumbnail_ReusesCropAndInvalidatesOnBoxChange()
+    {
+        using var fixture = new GatewayServiceFixture();
+        var path = Path.Combine(fixture.Root, "face-cache.png");
+        using (var image = new RasterImage(200, 200, new RgbPixel(20, 30, 50))) image.SaveAsPng(path);
+        var imageRecord = new Picer.Core.Models.ImageRecord
+        {
+            SourceId = fixture.SourceId, Path = path, FileSize = new FileInfo(path).Length,
+            ModifiedUtc = File.GetLastWriteTimeUtc(path), Width = 200, Height = 200
+        };
+        fixture.Db.UpsertImage(imageRecord);
+        var id = fixture.Db.GetImages(fixture.SourceId).Single(item => item.Path == path).Id;
+        var face = new Picer.Core.Gateway.GatewayDetectedFace(100, id, "test-face", 0, 0, 0, .4, .4, .99,
+            null, new byte[4], DateTime.UtcNow.ToString("O"));
+        fixture.Db.UpsertMirroredFace(face);
+        using var client = CreateClient(fixture);
+        const string endpoint = "api/gateway/v1/face-thumbs/100";
+
+        var first = await client.GetByteArrayAsync(endpoint);
+        // Change the fixture pixels without changing its indexed version. A cache
+        // hit retains the first crop, then a changed box forces another read.
+        using (var image = new RasterImage(200, 200, new RgbPixel(200, 160, 30))) image.SaveAsPng(path);
+        Assert.Equal(first, await client.GetByteArrayAsync(endpoint));
+        fixture.Db.UpsertMirroredFace(face with { BoxX = .5 });
+        Assert.False(first.SequenceEqual(await client.GetByteArrayAsync(endpoint)));
+    }
+
+    [Fact]
     public async Task PreviewCache_EvictsOldBlocksWithinCapacity()
     {
         var cache = new MediaPreviewCache(2 * MediaWire.BlockSize);
