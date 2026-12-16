@@ -231,10 +231,11 @@ public sealed partial class ClassificationRepository
         if (code.Length > 80 || code.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) code = "classification_failed";
         var attempts = int.Parse(Scalar("SELECT attempts FROM classification_v2_items WHERE job_id=$job AND image_id=$image", ("$job", lease.JobId), ("$image", lease.ImageId))!, System.Globalization.CultureInfo.InvariantCulture);
         var retry = retryable && attempts < 3;
+        var retryDelaySeconds = (code == "classification_model_temporarily_unavailable" ? 60 : 10) * attempts;
         Execute("""
             INSERT INTO classification_v2_work(image_id,attempt_fingerprint,outcome,error_code,retry_after) VALUES($image,$fingerprint,'failed',$code,$after)
             ON CONFLICT(image_id) DO UPDATE SET attempt_fingerprint=excluded.attempt_fingerprint,outcome=excluded.outcome,error_code=excluded.error_code,retry_after=excluded.retry_after
-            """, ("$image", lease.ImageId), ("$fingerprint", lease.Fingerprint), ("$code", code), ("$after", retry ? DateTimeOffset.UtcNow.AddSeconds(10 * attempts).ToString("O") : null));
+            """, ("$image", lease.ImageId), ("$fingerprint", lease.Fingerprint), ("$code", code), ("$after", retry ? DateTimeOffset.UtcNow.AddSeconds(retryDelaySeconds).ToString("O") : null));
         SetItem(lease, retry ? "pending" : "failed", code); FinishJobs(); return 0;
     });
 

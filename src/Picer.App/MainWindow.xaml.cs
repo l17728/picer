@@ -570,7 +570,14 @@ public partial class MainWindow : Window
 
     private void PhotoClassification_Click(object sender, RoutedEventArgs e)
     {
-        try { new Views.ClassificationBrowserWindow { Owner = this }.Show(); }
+        try
+        {
+            new Views.ClassificationBrowserWindow
+            {
+                Owner = this,
+                RefreshConfirmedAlbums = _mainVm is null ? null : _mainVm.RefreshClassificationAlbumsAsync
+            }.Show();
+        }
         catch (UnauthorizedAccessException)
         {
             var connection = new Views.AccountConnectionWindow(AppPaths.AccountCredentialPath, forUpload: false) { Owner = this };

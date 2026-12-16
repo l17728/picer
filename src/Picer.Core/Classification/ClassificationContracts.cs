@@ -16,6 +16,7 @@ public sealed record ClassificationContext(ImageRecord Image, ClassificationInpu
     public int JobCallNumber { get; init; }
 }
 public sealed record ClassificationLabelEvaluation(string LabelId, string Support, IReadOnlyList<string> EvidenceIds);
+public sealed record ConfirmedClassificationAlbum(string LabelId, string Name, IReadOnlyList<long> ImageIds);
 public sealed record ClassificationResult(string SchemaVersion, string InputFingerprint,
     IReadOnlyList<ClassificationLabelEvaluation> Labels, IReadOnlyList<ClassificationProposalDraft> Proposals)
 {

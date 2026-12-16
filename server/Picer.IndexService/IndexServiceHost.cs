@@ -295,7 +295,8 @@ public sealed class IndexApiHandlers(PicerDatabase db, ThumbnailService thumbnai
         var versions = new List<GatewayFaceModelCount>();
         while (versionsReader.Read()) versions.Add(new GatewayFaceModelCount(versionsReader.GetString(0), versionsReader.GetInt32(1)));
         return new GatewayBrowseMetadata(SemanticEngine.GetAlbums(reader), links, reader.GetImageLocationHierarchyRows(),
-            IndexSearchEngine.GetDistinctValues(reader, "camera"), versions);
+            IndexSearchEngine.GetDistinctValues(reader, "camera"), versions,
+            new Picer.Core.Classification.ClassificationRepository(reader).ConfirmedAlbums());
     }
     public GatewayMetadata GetMetadata(bool includeEmbeddings = true, bool includeFaceModels = true)
         => db.SupportsIndependentReadSnapshots

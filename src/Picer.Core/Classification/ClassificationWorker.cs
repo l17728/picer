@@ -47,6 +47,7 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
             { using var revokedDb = openDatabase(); new ClassificationRepository(revokedDb).BlockAuthorization(lease); return true; }
             var retry = IsRetryableFailure(exception);
             var code = IsTransientMediaFailure(exception) ? "classification_media_temporarily_unavailable"
+                : IsTransientModelFailure(exception) ? "classification_model_temporarily_unavailable"
                 : exception is System.Text.Json.JsonException ? "classification_json_invalid"
                 : exception is InvalidDataException && exception.Message.StartsWith("classification_", StringComparison.Ordinal)
                 ? exception.Message : retry ? "classification_transport_failed" : "classification_failed";
@@ -60,6 +61,8 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
     internal static bool IsRetryableFailure(Exception exception) => exception is HttpRequestException or TimeoutException or OperationCanceledException
         or System.Text.Json.JsonException
         || IsTransientMediaFailure(exception)
+        || IsTransientModelFailure(exception)
+        || exception is IOException { Message: "model_http_429" }
         || exception is InvalidDataException invalid && invalid.Message is "classification_output_invalid"
             or "classification_empty_needs_review" or "classification_output_incomplete" or "classification_output_truncated"
             or "classification_evidence_invalid" or "classification_proposal_invalid";
@@ -67,6 +70,11 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
     private static bool IsTransientMediaFailure(Exception exception) => exception is IOException io && io.Message is
         "media_agent_offline" or "media_agent_disconnected" or "media_channel_busy" or "media_pool_invalidated"
         or "media_service_stopping" or "media_reader_capacity";
+
+    private static bool IsTransientModelFailure(Exception exception) => exception is IOException { Message:
+        "model_transport_unavailable" or "model_http_500" or "model_http_502" or "model_http_503" or "model_http_504" }
+        || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.InternalServerError
+            or System.Net.HttpStatusCode.BadGateway or System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout };
 
     private async Task<bool> ProcessClusterAsync(CancellationToken cancellationToken)
     {

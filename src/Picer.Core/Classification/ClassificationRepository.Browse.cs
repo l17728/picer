@@ -4,6 +4,34 @@ namespace Picer.Core.Classification;
 
 public sealed partial class ClassificationRepository
 {
+    private const string ConfirmedLabelsSql = """
+        SELECT image_id,concept_id FROM image_classification_assertions
+        WHERE assertion_state='user_confirmed' AND review_state='accepted'
+        """;
+    private const string RejectedLabelsSql = """
+        SELECT i.id,r.concept_id FROM images i JOIN image_classification_rejections r
+          ON r.image_id=i.id OR (lower(r.content_sha256)=lower(i.sha256) AND r.owner_key=(SELECT owner_key FROM sync_image_owners WHERE image_id=i.id))
+        WHERE r.source_scope IN ('vision_model','all')
+        """;
+
+    public IReadOnlyList<ConfirmedClassificationAlbum> ConfirmedAlbums()
+    {
+        var confirmed = ReadLabelSets($"SELECT a.image_id,a.concept_id FROM ({ConfirmedLabelsSql}) a JOIN images i ON i.id=a.image_id WHERE i.status='active'");
+        if (confirmed.Count == 0) return [];
+        var taxonomy = Taxonomy();
+        var graph = new ClassificationTaxonomy(taxonomy.Labels, taxonomy.Edges);
+        var rejected = ReadLabelSets($"{RejectedLabelsSql} AND i.id IN (SELECT image_id FROM ({ConfirmedLabelsSql}))");
+        IEnumerable<string> Canonical(IEnumerable<string> ids) => ids.Where(graph.Labels.ContainsKey).Select(graph.CanonicalId)
+            .Where(id => graph.Labels[id] is { Active: true, Assignable: true });
+        return confirmed.SelectMany(pair => Canonical(pair.Value)
+                .Except(Canonical(rejected.GetValueOrDefault(pair.Key) ?? []), StringComparer.Ordinal)
+                .Select(label => (Label: label, ImageId: pair.Key)))
+            .GroupBy(item => item.Label, StringComparer.Ordinal)
+            .Select(group => new ConfirmedClassificationAlbum(group.Key, graph.Labels[group.Key].Name,
+                group.Select(item => item.ImageId).Order().ToArray()))
+            .OrderBy(album => album.Name, StringComparer.Ordinal).ThenBy(album => album.LabelId, StringComparer.Ordinal).ToArray();
+    }
+
     private bool _captureReplica;
     private ClassificationReplica? _replica;
     public ClassificationReplica ExportReplica()
@@ -61,7 +89,7 @@ public sealed partial class ClassificationRepository
             using (var command = Sql("SELECT image_id,success_fingerprint,outcome,attempt_fingerprint FROM classification_v2_work"))
             using (var r = command.ExecuteReader()) while (r.Read()) works[r.GetInt64(0)] = (r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3));
             var suggested = ReadLabelSets("SELECT image_id,label_id FROM classification_v2_labels");
-            var confirmed = ReadLabelSets("SELECT image_id,concept_id FROM image_classification_assertions WHERE assertion_state='user_confirmed' AND review_state='accepted'");
+            var confirmed = ReadLabelSets(ConfirmedLabelsSql);
             var legacy = ReadLabelSets("SELECT image_id,concept_id FROM image_classification_assertions WHERE assertion_state IN ('automatic','legacy_effective') AND review_state IN ('pending','accepted') AND source_kind='vision_model'");
             // Keep old description suggestions distinct from verified model output. Only current
             // description projections qualify; archived or changed-file evidence must not reappear.
@@ -75,11 +103,7 @@ public sealed partial class ClassificationRepository
                   AND a.source_version='existing-description-v1:'||d.provider||':'||d.model_version||':'||d.prompt_version
                   AND EXISTS (SELECT 1 FROM json_tree(d.result_json) e WHERE e.type='text' AND trim(e.value)=a.evidence_ref)
                 """);
-            var rejected = ReadLabelSets("""
-                SELECT i.id,r.concept_id FROM images i JOIN image_classification_rejections r
-                  ON r.image_id=i.id OR (lower(r.content_sha256)=lower(i.sha256) AND r.owner_key=(SELECT owner_key FROM sync_image_owners WHERE image_id=i.id))
-                WHERE r.source_scope IN ('vision_model','all')
-                """);
+            var rejected = ReadLabelSets(RejectedLabelsSql);
             var restored = ReadLabelSets("""
                 SELECT i.id,e.field FROM images i JOIN sync_image_owners o ON o.image_id=i.id
                 JOIN photo_metadata_operation_bindings b ON b.owner_key=o.owner_key

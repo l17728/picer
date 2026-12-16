@@ -33,6 +33,28 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     { var plan = _repo.Plan(Request(), Config); return _repo.Start(plan.Id, Request()); }
 
     [Theory]
+    [InlineData("model_http_503")]
+    [InlineData("model_transport_unavailable")]
+    public async Task ModelOutageKeepsPhotoPendingAndWaitsForRestart(string error)
+    {
+        Add("model-outage.jpg");
+        var job = Start();
+        var model = new ClassificationModel((_, _) => Task.FromResult(new byte[] { 255, 216, 255, 217 }),
+            (_, _, _) => Task.FromException<string>(new IOException(error)));
+        var worker = new ClassificationWorker(_db.OpenIndependentConnection, model);
+
+        Assert.True(await worker.ProcessOneAsync(default));
+        var updated = _repo.Job(job.Id);
+        Assert.Equal(1, updated.Pending);
+        Assert.Equal(0, updated.Failed);
+        using var query = _db.Command("SELECT error_code,retry_after FROM classification_v2_work");
+        using var row = query.ExecuteReader();
+        Assert.True(row.Read());
+        Assert.Equal("classification_model_temporarily_unavailable", row.GetString(0));
+        Assert.True(DateTimeOffset.Parse(row.GetString(1)) > DateTimeOffset.UtcNow.AddSeconds(30));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ModelTokenLimitUsesExistingReviewRetryWithoutPublishing(bool streaming)
@@ -671,6 +693,7 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     {
         var id = Add("photo.jpg"); Start(); var lease = _repo.Claim()!;
         _repo.Publish(lease, Result(lease, "subject.people"));
+        Assert.Empty(_repo.ConfirmedAlbums());
         var page = _repo.Browse(new(new([], [])));
         Assert.Equal(_repo.Epoch, page.Epoch);
         var photo = Assert.Single(page.Photos);
@@ -678,6 +701,9 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
             new Dictionary<long, string> { [id] = photo.ContentIdentity }, new Dictionary<long, string> { [id] = photo.OwnerId },
             page.Taxonomy.Revision, new Dictionary<long, string> { [id] = photo.ManualFingerprint! });
         Assert.Equal(1, _repo.Decide(decision)); Assert.Equal(0, _repo.Decide(decision));
+        var confirmedAlbum = Assert.Single(_repo.ConfirmedAlbums());
+        Assert.Equal("subject.people", confirmedAlbum.LabelId);
+        Assert.Equal(id, Assert.Single(confirmedAlbum.ImageIds));
         Assert.Equal(1, _repo.Browse(new(new([], []), IncludeSuggestions: false)).Coverage.Confirmed);
         var revised = Config with { PromptVersion = "revised-evidence-prompt" };
         _repo.Configure(revised);
@@ -690,6 +716,10 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
         var repaired = Assert.Single(_repo.Browse(new(new([], []))).Photos);
         Assert.Contains("subject.people", repaired.ConfirmedIds!);
         Assert.Equal(new[] { "scene.outdoor" }, repaired.SuggestedIds);
+        Assert.Equal(id, Assert.Single(Assert.Single(_repo.ConfirmedAlbums()).ImageIds));
+        Assert.Equal(1, _repo.Decide(decision with { OperationId = Request(), Decision = "reject",
+            ManualFingerprints = new Dictionary<long, string> { [id] = repaired.ManualFingerprint! } }));
+        Assert.Empty(_repo.ConfirmedAlbums());
         using (var update = _db.Command("UPDATE library_identity SET library_id='different-library' WHERE id=1"))
         { update.ExecuteNonQuery(); }
         Assert.Throws<InvalidOperationException>(() => _repo.Decide(decision with { OperationId = Request(), Decision = "reject" }));

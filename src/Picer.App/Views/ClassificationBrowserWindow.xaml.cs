@@ -15,6 +15,7 @@ namespace Picer.App.Views;
 
 public partial class ClassificationBrowserWindow : Window
 {
+    internal Func<Task>? RefreshConfirmedAlbums { get; init; }
     private readonly ClassificationV2Client _client;
     private readonly CancellationTokenSource _closed = new();
     private ClassificationTaxonomySnapshot? _taxonomy;
@@ -343,6 +344,8 @@ public partial class ClassificationBrowserWindow : Window
                 selected.ToDictionary(x => x.Record.ImageId, x => x.Record.ManualFingerprint
                     ?? throw new InvalidOperationException("照片缺少人工审核版本，请刷新后重试。")));
             var applied = await _client.Decide(decision, _closed.Token);
+            if (applied > 0 && RefreshConfirmedAlbums is { } refreshAlbums)
+                await refreshAlbums();
             await RefreshAsync();
             if (_browse is not null)
                 Feedback.Text = applied > 0 ? $"已保存 {applied} 张照片的分类决定。" : "分类决定已保存在本机，等待同步。";

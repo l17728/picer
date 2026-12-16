@@ -1729,15 +1729,46 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task LoadDirectoryTreeAsync() => LoadDirectoryTreeCoreAsync();
 
+    internal Task RefreshClassificationAlbumsAsync() => LoadDirectoryTreeAsync();
+
+    private static void AddConfirmedClassificationAlbums(DirectoryNodeViewModel albumsRoot,
+        IReadOnlyList<Picer.Core.Classification.ConfirmedClassificationAlbum> albums)
+    {
+        if (albums.Count == 0) return;
+        var images = albums.SelectMany(album => album.ImageIds).Distinct().ToArray();
+        var group = new DirectoryNodeViewModel
+        {
+            Name = "已确认分类", Icon = "📁", IsAlbumRoot = true, ClassificationAlbumKey = "",
+            ImageCount = images.Length, AnchorImageIds = images
+        };
+        foreach (var album in albums)
+            group.Children.Add(new DirectoryNodeViewModel
+            {
+                Name = album.Name, Icon = "🖼", IsAlbumRoot = true, ClassificationAlbumKey = album.LabelId,
+                ImageCount = album.ImageIds.Count, AnchorImageIds = album.ImageIds
+            });
+        albumsRoot.AnchorImageIds = albumsRoot.AnchorImageIds.Union(images).ToArray();
+        albumsRoot.ImageCount += images.Length;
+        albumsRoot.Children.Add(group);
+    }
+
+    private static DirectoryNodeViewModel? FindConfirmedClassificationAlbum(DirectoryNodeViewModel albumsRoot, string? key)
+    {
+        if (key is null) return null;
+        var group = albumsRoot.Children.FirstOrDefault(node => node.ClassificationAlbumKey == "");
+        return key.Length == 0 ? group : group?.Children.FirstOrDefault(node => node.ClassificationAlbumKey == key);
+    }
+
     private async Task LoadDirectoryTreeCoreAsync(Task<IReadOnlyList<SourceFolder>>? sources = null,
         Task<GatewayBrowseMetadata>? browseMetadata = null)
     {
         var generation = Interlocked.Increment(ref _directoryTreeGeneration);
         var selectedPath = SelectedDirectory?.FullPath;
         var selectedAlbumId = SelectedDirectory?.AlbumId;
+        var selectedClassificationAlbum = SelectedDirectory?.ClassificationAlbumKey;
         if (_services.ServiceMode)
         {
-            await LoadRemoteDirectoryTreeAsync(generation, selectedPath, selectedAlbumId, sources, browseMetadata);
+            await LoadRemoteDirectoryTreeAsync(generation, selectedPath, selectedAlbumId, selectedClassificationAlbum, sources, browseMetadata);
             return;
         }
         var snapshot = await UiWork.ReadSnapshotAsync("Library.Tree", _db, reader =>
@@ -1746,6 +1777,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return (
                 Sources: reader.GetSources().ToArray(),
                 Albums: SemanticEngine.GetAlbums(reader).Select(album => (Album: album, Images: albums.GetValueOrDefault(album.Id) ?? [])).ToArray(),
+                ConfirmedAlbums: new Picer.Core.Classification.ClassificationRepository(reader).ConfirmedAlbums(),
                 Locations: reader.GetImageLocationHierarchyRows().ToArray(),
                 SourceImages: _services.ServiceMode ? reader.GetImages(includeMissing: true).GroupBy(image => image.SourceId)
                     .ToDictionary(group => group.Key, group => group.ToArray()) : new Dictionary<long, ImageRecord[]>());
@@ -1786,6 +1818,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 Name = item.Album.Name, Icon = "🖼", AlbumId = item.Album.Id, ImageCount = item.Images.Length
             });
+        AddConfirmedClassificationAlbums(albumsRoot, snapshot.ConfirmedAlbums);
         roots.Add(albumsRoot);
 
         var lightConeRoot = new DirectoryNodeViewModel
@@ -1814,14 +1847,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var albumsRoot = tree.Albums;
         var lightConeRoot = tree.Timeline;
 
-        SelectedDirectory = selectedAlbumId is not null
+        SelectedDirectory = FindConfirmedClassificationAlbum(albumsRoot, selectedClassificationAlbum) ?? (selectedAlbumId is not null
             ? albumsRoot.Children.Concat(lightConeRoot.Children).FirstOrDefault(node => node.AlbumId == selectedAlbumId)
             : DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot &&
                 string.Equals(node.FullPath, selectedPath, StringComparison.OrdinalIgnoreCase)) ??
-              DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot);
+              DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot));
     }
 
     private async Task LoadRemoteDirectoryTreeAsync(long generation, string? selectedPath, long? selectedAlbumId,
+        string? selectedClassificationAlbum,
         Task<IReadOnlyList<SourceFolder>>? existingSources, Task<GatewayBrowseMetadata>? existingMetadata)
     {
         var started = Stopwatch.GetTimestamp();
@@ -1869,6 +1903,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 albumsRoot.Children.Add(new DirectoryNodeViewModel
                 { Name = item.Album.Name, Icon = "🖼", AlbumId = item.Album.Id, ImageCount = item.ImageIds.Length,
                     AnchorImageIds = item.ImageIds });
+            AddConfirmedClassificationAlbums(albumsRoot, browseMetadata.ConfirmedClassificationAlbums ?? []);
             roots.Add(albumsRoot);
 
             var timelineRoot = new DirectoryNodeViewModel
@@ -1890,11 +1925,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (generation != Volatile.Read(ref _directoryTreeGeneration)) return;
             DirectoryTree.Clear();
             foreach (var root in roots) DirectoryTree.Add(root);
-            SelectedDirectory = selectedAlbumId is not null
+            SelectedDirectory = FindConfirmedClassificationAlbum(albumsRoot, selectedClassificationAlbum) ?? (selectedAlbumId is not null
                 ? albumsRoot.Children.Concat(timelineRoot.Children).FirstOrDefault(node => node.AlbumId == selectedAlbumId)
                 : DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot &&
                     string.Equals(node.FullPath, selectedPath, StringComparison.OrdinalIgnoreCase)) ??
-                  DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot);
+                  DirectoryTree.FirstOrDefault(node => !node.IsAlbumRoot));
             AppLogger.Info($"Remote directory tree loaded from IndexService: sources={sources.Count}; directories={directories.Count}; albums={albums.Count}; locations={browseMetadata.Locations.Count}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0}");
         }
         catch (Exception exception)
@@ -2399,7 +2434,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             LoadVideoPosterPathAsync, token, _services)).ToArray();
     }
 
-    private (long? Source, long? Album, string Path, string? Prefix, bool Scene, bool Geo, bool AlbumRoot)? _displayedDirectory;
+    private (long? Source, long? Album, string Path, string? Prefix, bool Scene, bool Geo, bool AlbumRoot, string? ClassificationAlbum)? _displayedDirectory;
 
     private async void LoadImagesForSelectedDirectory()
     {
@@ -2415,7 +2450,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         bool IsCurrentLoad() => !cts.IsCancellationRequested && version == Volatile.Read(ref _directoryLoadVersion) &&
             ReferenceEquals(SelectedDirectory, selectedDirectory);
         var directory = (selectedDirectory.SourceId, selectedDirectory.AlbumId, selectedDirectory.FullPath,
-            selectedDirectory.RemotePathPrefix, selectedDirectory.IsSceneAnchor, selectedDirectory.IsGeoNode, selectedDirectory.IsAlbumRoot);
+            selectedDirectory.RemotePathPrefix, selectedDirectory.IsSceneAnchor, selectedDirectory.IsGeoNode,
+            selectedDirectory.IsAlbumRoot, selectedDirectory.ClassificationAlbumKey);
         var refreshing = _displayedDirectory == directory && DirectoryImages.Count > 0;
         var previewShown = false;
         if (!refreshing)
@@ -2934,6 +2970,7 @@ public partial class DirectoryNodeViewModel : ObservableObject
     public bool IsSceneAnchor { get; set; }
     public bool IsAlbumRoot { get; set; }
     public long? AlbumId { get; set; }
+    public string? ClassificationAlbumKey { get; set; }
     public bool IsTimelineAlbum { get; set; }
     public bool IsGeoNode { get; set; }
     public bool IsGeoRoot { get; set; }

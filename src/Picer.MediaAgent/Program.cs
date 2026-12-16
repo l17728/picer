@@ -517,7 +517,9 @@ internal sealed partial class AgentApplication : IDisposable
         catch (Exception exception)
         {
             Log($"ai request failed; requestId={requestId}; elapsedMs={started.ElapsedMilliseconds}; exception={exception.GetType().Name}; inner={(exception.InnerException?.GetType().Name ?? "none")}; message={exception.Message}");
-            try { await SendAsync(socket, new { type = "ai.error", requestId, message = exception.Message }, cancellationToken); } catch { }
+            var message = exception is IOException or HttpRequestException { StatusCode: null }
+                ? "model_transport_unavailable" : exception.Message;
+            try { await SendAsync(socket, new { type = "ai.error", requestId, message }, cancellationToken); } catch { }
         }
         finally { _aiRequests.TryRemove(requestId, out _); }
     }

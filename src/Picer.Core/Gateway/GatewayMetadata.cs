@@ -1,4 +1,5 @@
 using Picer.Core.Models;
+using Picer.Core.Classification;
 using Picer.Core.People;
 using Picer.Core.Search;
 using Picer.Core.Video;
@@ -14,7 +15,8 @@ public sealed record GatewayBrowseMetadata(IReadOnlyList<Album> Albums,
     IReadOnlyList<GatewayAlbumImageLink> AlbumImages,
     IReadOnlyList<ImageLocationHierarchyRow> Locations,
     IReadOnlyList<string> CameraValues,
-    IReadOnlyList<GatewayFaceModelCount> FaceModelVersions);
+    IReadOnlyList<GatewayFaceModelCount> FaceModelVersions,
+    IReadOnlyList<ConfirmedClassificationAlbum>? ConfirmedClassificationAlbums = null);
 public sealed record GatewayFaceModelCount(string ModelVersion, int Count);
 public sealed record GatewayPersonVideoFace(VideoFaceTimelineRecord Face, VideoRecord Video, VideoKeyframe Keyframe, int KeyframeOrdinal);
 public sealed record GatewayPeopleBrowseSnapshot(
