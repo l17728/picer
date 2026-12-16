@@ -22,7 +22,7 @@ public sealed partial class ClassificationRepository(PicerDatabase database, boo
     private SqliteCommand Sql(string sql, params (string Key, object? Value)[] parameters)
     {
         var command = database.Command(sql);
-        command.Transaction = _transaction;
+        if (_transaction is not null) command.Transaction = _transaction;
         foreach (var (key, value) in parameters) command.Parameters.AddWithValue(key, value ?? DBNull.Value);
         return command;
     }

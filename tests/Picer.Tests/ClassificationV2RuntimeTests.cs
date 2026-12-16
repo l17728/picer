@@ -701,7 +701,7 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
             new Dictionary<long, string> { [id] = photo.ContentIdentity }, new Dictionary<long, string> { [id] = photo.OwnerId },
             page.Taxonomy.Revision, new Dictionary<long, string> { [id] = photo.ManualFingerprint! });
         Assert.Equal(1, _repo.Decide(decision)); Assert.Equal(0, _repo.Decide(decision));
-        var confirmedAlbum = Assert.Single(_repo.ConfirmedAlbums());
+        var confirmedAlbum = Assert.Single(_db.ReadSnapshot(reader => new ClassificationRepository(reader).ConfirmedAlbums()));
         Assert.Equal("subject.people", confirmedAlbum.LabelId);
         Assert.Equal(id, Assert.Single(confirmedAlbum.ImageIds));
         Assert.Equal(1, _repo.Browse(new(new([], []), IncludeSuggestions: false)).Coverage.Confirmed);

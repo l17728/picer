@@ -27,7 +27,8 @@ public sealed class IndexRelayConnectorWorkerTests
         listener.Stop();
         var origin = $"https://127.0.0.1:{port}";
         var accountService = AccountServiceHost.Build(Path.Combine(root, "account"), origin, port, enableRelayData: true);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var largeCatalog = Environment.GetEnvironmentVariable("PICER_RELAY_LARGE_CATALOG_TEST") == "1";
+        using var deadline = new CancellationTokenSource(largeCatalog ? TimeSpan.FromMinutes(8) : TimeSpan.FromSeconds(90));
         IndexRelayConnectorWorker? worker = null;
         IndexServiceInstance? sourceService = null;
         try
@@ -106,7 +107,8 @@ public sealed class IndexRelayConnectorWorkerTests
                 Assert.Equal(await handlers.ListDirectoriesAsync(deadline.Token), await gateway.ListDirectoriesAsync(deadline.Token));
                 Assert.Equal(handlers.ListTags().Select(t => t.Id), (await gateway.ListTagsAsync(deadline.Token)).Select(t => t.Id));
                 Assert.Equal(handlers.ListAlbums().Select(a => a.Id), (await gateway.ListAlbumsAsync(deadline.Token)).Select(a => a.Id));
-                Assert.NotNull(await gateway.GetBrowseMetadataAsync(deadline.Token));
+                Assert.Empty(handlers.GetBrowseMetadata().ConfirmedClassificationAlbums!);
+                Assert.Empty((await gateway.GetBrowseMetadataAsync(deadline.Token)).ConfirmedClassificationAlbums!);
                 Assert.Equal(video.Id, Assert.Single((await gateway.SearchVideosAsync(new(), cancellationToken: deadline.Token)).Items).Id);
                 Assert.Empty(await gateway.ListPeopleAsync(deadline.Token));
                 var videoDetails = await gateway.GetVideoDetailsAsync(video.Id, "insightface-arcface", deadline.Token);
@@ -219,6 +221,63 @@ public sealed class IndexRelayConnectorWorkerTests
                 var next = await gateway.SearchAsync(filters, 1, first.NextCursor, deadline.Token);
                 Assert.Equal(2, direct.Items.Count);
                 Assert.Equal(direct.Items.Select(i => i.Path), first.Items.Concat(next.Items).Select(i => i.Path));
+                if (largeCatalog)
+                {
+                    const int syntheticPhotos = 10_000;
+                    var timestamp = DateTime.UtcNow;
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    db.UpsertImagesBatch(Enumerable.Range(0, syntheticPhotos).Select(index => new ImageRecord
+                    {
+                        SourceId = source.Id, Path = Path.Combine(root, $"catalog-{index % 50:D2}",
+                            $"{(index % 100 == 0 ? "relayneedle" : "photo")}-{index:D5}.jpg"),
+                        FileSize = 123, ModifiedUtc = timestamp, IndexedUtc = timestamp, Status = ImageStatus.Active
+                    }));
+                    var seedMs = watch.ElapsedMilliseconds;
+                    watch.Restart();
+                    var directories = await gateway.ListDirectoriesAsync(deadline.Token);
+                    var directoryMs = watch.ElapsedMilliseconds;
+                    Assert.Equal(50, directories.Count(directory => Path.GetFileName(directory.Path).StartsWith("catalog-", StringComparison.Ordinal)));
+                    Assert.Equal(syntheticPhotos + 2, directories.Sum(directory => directory.Images));
+
+                    var ids = new HashSet<long>();
+                    string? cursor = null;
+                    var pages = 0;
+                    long firstPageMs = 0;
+                    watch.Restart();
+                    do
+                    {
+                        var page = await gateway.ListImagesAsync(source.Id, pageSize: 200, cursor: cursor, cancellationToken: deadline.Token);
+                        if (++pages == 1) firstPageMs = watch.ElapsedMilliseconds;
+                        Assert.All(page.Items, item => Assert.True(ids.Add(item.Id), "Relay pagination returned a duplicate image."));
+                        cursor = page.NextCursor;
+                    } while (cursor is not null);
+                    var allPagesMs = watch.ElapsedMilliseconds;
+                    Assert.Equal(syntheticPhotos + 2, ids.Count);
+                    Assert.Equal(51, pages);
+
+                    watch.Restart();
+                    var hits = await gateway.SearchAsync(new SearchFilters { Query = "relayneedle" }, pageSize: 200, cancellationToken: deadline.Token);
+                    var searchMs = watch.ElapsedMilliseconds;
+                    Assert.Equal(100, hits.Items.Count);
+                    Assert.Null(hits.NextCursor);
+                    Assert.All(hits.Items, item => Assert.StartsWith("relayneedle-", Path.GetFileName(item.Path)));
+
+                    watch.Restart();
+                    using (var largeCatalogPreview = await secondGateway.OpenPreviewAsync(photo.Id, deadline.Token))
+                    {
+                        Assert.NotNull(largeCatalogPreview);
+                        using var decoded = RasterImage.Load(largeCatalogPreview);
+                        Assert.Equal(640, decoded.Width);
+                    }
+                    var currentVideo = await secondGateway.GetMediaInfoAsync(video.Id, true, deadline.Token);
+                    using (var range = await secondGateway.OpenMediaRangeAsync(video.Id, true, currentVideo, 77, 128 * 1024, deadline.Token))
+                    using (var copy = new MemoryStream())
+                    {
+                        await range.CopyToAsync(copy, deadline.Token);
+                        Assert.Equal(videoBytes.AsSpan(77, 128 * 1024).ToArray(), copy.ToArray());
+                    }
+                    Console.WriteLine($"Large Relay acceptance: images={ids.Count}, pages={pages}, seedMs={seedMs}, directoriesMs={directoryMs}, firstPageMs={firstPageMs}, allPagesMs={allPagesMs}, searchMs={searchMs}, mediaMs={watch.ElapsedMilliseconds}.");
+                }
                 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 handlers.AgentPhotoPreview = async (_, _, _, ct) =>
                 {
