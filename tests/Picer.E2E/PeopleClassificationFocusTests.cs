@@ -191,6 +191,16 @@ public sealed class PeopleClassificationFocusTests
                     await viewModel.UndoFaceClassificationAsync();
                     await WaitForFacesAsync(viewModel, 1);
                     Assert.Equal(conflict.FaceId, Assert.Single(viewModel.DisplayedFaces).FaceId);
+
+                    await viewModel.MoveFacesToUnassignedAsync([conflict]);
+                    await viewModel.IgnoreFacesAsync([conflict]);
+                    Assert.Equal(1, repository.GetIgnoredFaceCount());
+                    await viewModel.UndoFaceClassificationAsync();
+                    Assert.Equal(0, repository.GetIgnoredFaceCount());
+                    Assert.DoesNotContain(repository.GetPersonFaces(person.Id), face => face.FaceId == conflict.FaceId);
+                    await viewModel.UndoFaceClassificationAsync();
+                    Assert.Contains(repository.GetPersonFaces(person.Id),
+                        face => face.FaceId == conflict.FaceId && face.AssignmentState == "confirmed");
                     completion.SetResult();
                 }
                 catch (Exception exception) { completion.SetException(exception); }

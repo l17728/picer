@@ -2422,7 +2422,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private long _faceClassificationSequence;
     private int _pendingFaceClassifications;
     private int _pendingLocalClassificationWrites;
-    private FaceClassificationUndo? _localClassificationUndo;
+    private readonly List<FaceClassificationUndo> _localClassificationUndo = [];
 
     private async Task<int?> TryApplyReversibleClassificationAsync(FaceClassificationChange change)
     {
@@ -2446,7 +2446,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var receipt = await UiWork.RunDatabaseAsync("People.ApplyClassification",
                 () => _peopleService.ApplyClassificationChange(change));
             AppLogger.Info($"People classification saved locally: operation={operation}; changed={receipt.Changed}");
-            if (receipt.Changed > 0) _localClassificationUndo = receipt;
+            if (receipt.Changed > 0) _localClassificationUndo.Add(receipt);
             _services.QueueImmediateRemoteSync("人脸分类");
             return receipt.Changed;
         }
@@ -2496,11 +2496,24 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                     await sync.UndoFaceClassificationAsync(_database, token);
                 }
             }
-            else if (!_services.ServiceMode && _localClassificationUndo is { } receipt)
+            else if (!_services.ServiceMode && _localClassificationUndo.Count > 0)
             {
-                await UiWork.RunDatabaseAsync("People.UndoClassification",
-                    () => _peopleService.UndoClassificationChange(receipt));
-                _localClassificationUndo = null;
+                var receipt = _localClassificationUndo[^1];
+                FaceClassificationState[] restored;
+                try
+                {
+                    restored = await UiWork.RunDatabaseAsync("People.UndoClassification",
+                        () => _peopleService.UndoClassificationChange(receipt));
+                }
+                catch (InvalidOperationException exception) when (exception.Message is
+                    "face_classification_undo_conflict" or "face_classification_missing")
+                {
+                    _localClassificationUndo.RemoveAt(_localClassificationUndo.Count - 1);
+                    StatusText = "这条人脸分类已变化，无法撤销，请复核当前归属";
+                    return;
+                }
+                _localClassificationUndo.RemoveAt(_localClassificationUndo.Count - 1);
+                AdvanceLocalUndoRevisions(receipt.Before, restored);
                 _services.QueueImmediateRemoteSync("撤销人脸分类");
             }
             else
@@ -2523,6 +2536,25 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         finally { _faceClassificationGate.Release(); }
         await RefreshAsync();
         StatusText = canceledUnsent ? "已取消尚未发送的人脸分类" : "已撤销上一次人脸分类";
+    }
+
+    private void AdvanceLocalUndoRevisions(FaceClassificationState[] before, FaceClassificationState[] restored)
+    {
+        // Only resume the exact local history we just restored. An intervening
+        // change from another operation must still fail the revision check.
+        var restoredByFace = restored.ToDictionary(face => face.FaceId);
+        var transitions = before.Where(face => (restoredByFace[face.FaceId] with { Revision = face.Revision }) == face)
+            .ToDictionary(face => face.FaceId);
+        for (var index = _localClassificationUndo.Count - 1; index >= 0 && transitions.Count > 0; index--)
+        {
+            var previous = _localClassificationUndo[index];
+            for (var faceIndex = 0; faceIndex < previous.After.Length; faceIndex++)
+            {
+                var expected = previous.After[faceIndex];
+                if (transitions.Remove(expected.FaceId, out var original) && original == expected)
+                    previous.After[faceIndex] = restoredByFace[expected.FaceId];
+            }
+        }
     }
 
     public async Task IgnoreFacesAsync(IReadOnlyCollection<UnassignedFaceViewModel> faces)

@@ -92,11 +92,13 @@ public sealed partial class PeopleService
         return new(before, ids.Select(id => ReadClassificationState(id, transaction)).ToArray(), changed);
     }
 
-    public void UndoClassificationChange(FaceClassificationUndo receipt)
+    public FaceClassificationState[] UndoClassificationChange(FaceClassificationUndo receipt)
     {
         using var transaction = database.BeginTransaction();
         UndoClassificationChange(receipt, transaction);
+        var restored = receipt.Before.Select(face => ReadClassificationState(face.FaceId, transaction)).ToArray();
         transaction.Commit();
+        return restored;
     }
 
     public void UndoClassificationChange(FaceClassificationUndo receipt, SqliteTransaction transaction)
