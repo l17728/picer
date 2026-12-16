@@ -182,6 +182,35 @@ public sealed class AccountFaceConfirmationTests
                 Assert.Equal(albumId, Assert.Single(Picer.Core.Search.SemanticEngine.GetAlbums(database)).Id);
                 Assert.Equal(1, Picer.Core.Search.SemanticEngine.GetAlbumImageCount(database, albumId));
             }
+
+            using var staleRejection = await PostClassificationAsync(editor, "classify-durable",
+                new FaceClassificationChange([1], "reject", confirmed.Person.Id), Guid.NewGuid().ToString("N"));
+            Assert.Equal(HttpStatusCode.Conflict, staleRejection.StatusCode);
+            using (var database = new PicerDatabase(databasePath))
+            {
+                Assert.Equal(confirmed.Person.Id, Assert.Single(database.GetAllMirroredFaceAssignments()).PersonId);
+                database.UpsertMirroredFaces([new GatewayDetectedFace(2, 1, "fixture-model", 1,
+                    .3, .3, .2, .2, .99, null, null, DateTime.UtcNow.ToString("O"))], []);
+                Assert.True(new PeopleService(database).SuggestFace(2, suggestedPerson, .8));
+            }
+            var rejection = new FaceClassificationChange([2], "reject", suggestedPerson);
+            var rejectionId = Guid.NewGuid().ToString("N");
+            using var rejected = await PostClassificationAsync(editor, "classify-durable", rejection, rejectionId);
+            rejected.EnsureSuccessStatusCode();
+            var rejectionResult = await rejected.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.NotNull(rejectionResult?.UndoToken);
+            Assert.Contains(rejectionResult!.Edits, edit => edit.Kind == "face-rejection");
+            using var rejectionReplay = await PostClassificationAsync(editor, "classify-durable", rejection, rejectionId);
+            var replayedRejection = await rejectionReplay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.Equal(rejectionResult.UndoToken, replayedRejection?.UndoToken);
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Equal(1, Assert.Single(database.GetAllMirroredFaceAssignments()).FaceId);
+            using var undoRejection = await PostClassificationAsync(editor, "undo-classification-durable",
+                new FaceClassificationUndoRequest(rejectionResult.UndoToken), Guid.NewGuid().ToString("N"));
+            undoRejection.EnsureSuccessStatusCode();
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Contains(database.GetAllMirroredFaceAssignments(),
+                    assignment => assignment.FaceId == 2 && assignment.State == "suggested");
         }
         finally
         {

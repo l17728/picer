@@ -13,6 +13,7 @@ public sealed class MetadataAcknowledgmentUploadTests
     [InlineData("move", 17L)]
     [InlineData("unassign", null)]
     [InlineData("resolve_conflict", 17L)]
+    [InlineData("reject", 17L)]
     public async Task QueuedFaceRemovalIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain(string action, long? personId)
     {
         var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));

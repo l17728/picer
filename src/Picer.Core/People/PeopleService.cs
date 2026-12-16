@@ -434,8 +434,25 @@ public sealed partial class PeopleService(PicerDatabase database)
     public void MarkNotThisPerson(long faceId, long personId)
     {
         using var transaction = database.BeginTransaction();
+        MarkNotThisPersonCore(faceId, personId, transaction, suggestionOnly: false);
+        transaction.Commit();
+    }
+
+    private bool MarkNotThisPersonCore(long faceId, long personId, Microsoft.Data.Sqlite.SqliteTransaction transaction,
+        bool suggestionOnly)
+    {
         EnsureFaceExists(faceId, transaction);
         EnsurePersonExists(personId, transaction);
+        if (suggestionOnly)
+        {
+            using var assignment = database.Command("SELECT state FROM face_person_assignments WHERE face_id=$face AND person_id=$person");
+            assignment.Transaction = transaction;
+            assignment.Parameters.AddWithValue("$face", faceId);
+            assignment.Parameters.AddWithValue("$person", personId);
+            if (assignment.ExecuteScalar() is string state && state != "suggested")
+                throw new InvalidOperationException("face_suggestion_now_confirmed");
+        }
+        int changed;
         using (var reject = database.Command("""
             INSERT OR IGNORE INTO face_person_rejections(face_id, person_id, created_utc)
             VALUES($face, $person, $now)
@@ -445,17 +462,18 @@ public sealed partial class PeopleService(PicerDatabase database)
             reject.Parameters.AddWithValue("$face", faceId);
             reject.Parameters.AddWithValue("$person", personId);
             reject.Parameters.AddWithValue("$now", Format(DateTime.UtcNow));
-            reject.ExecuteNonQuery();
+            changed = reject.ExecuteNonQuery();
         }
         using (var remove = database.Command("DELETE FROM face_person_assignments WHERE face_id=$face AND person_id=$person"))
         {
             remove.Transaction = transaction;
             remove.Parameters.AddWithValue("$face", faceId);
             remove.Parameters.AddWithValue("$person", personId);
-            remove.ExecuteNonQuery();
+            changed += remove.ExecuteNonQuery();
         }
-        InsertCorrection(faceId, personId, null, "not_this_person", transaction);
-        transaction.Commit();
+        if (changed > 0 || !suggestionOnly)
+            InsertCorrection(faceId, personId, null, "not_this_person", transaction);
+        return changed > 0;
     }
 
     public void MoveFace(long faceId, long newPersonId)

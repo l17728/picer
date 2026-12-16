@@ -2052,12 +2052,15 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task RejectSuggestionAsync()
     {
-        if (SelectedFace?.Record.SuggestedPersonId is not long personId)
+        if (SelectedFace is not { } face || face.Record.SuggestedPersonId is not long personId)
         {
             StatusText = "所选人脸没有待确认建议";
             return;
         }
-        await UiWork.RunDatabaseAsync(() => _peopleService.MarkNotThisPerson(SelectedFace.Record.FaceId, personId));
+        if (await TryQueueClassificationForViewAsync(new([face.FaceId], "reject", personId),
+            "已保存「不是此人」，可按 Ctrl+Z 撤销",
+            () => AuditFaceAction("reject", face.FaceId, null, personId, "false_positive"))) return;
+        await UiWork.RunDatabaseAsync(() => _peopleService.MarkNotThisPerson(face.Record.FaceId, personId));
         _services.QueueImmediateRemoteSync("人脸拒绝自动推荐");
         _ = RefreshPendingSummaryAsync();
         await RefreshAsync();
@@ -2215,6 +2218,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     public async Task RejectAutomaticSuggestionAsync(UnassignedFaceViewModel face)
     {
         if (face.Record.SuggestedPersonId is not long personId) return;
+        if (await TryQueueClassificationForViewAsync(new([face.FaceId], "reject", personId),
+            "已保存「不是此人」，可按 Ctrl+Z 撤销",
+            () => AuditFaceAction("reject", face.FaceId, null, personId, "false_positive"))) return;
         RemoveFacesFromCurrentView([face.FaceId]);
         StatusText = "已从当前人物移除，正在后台保存拒绝标记…";
         try

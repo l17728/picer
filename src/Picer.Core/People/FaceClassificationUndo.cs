@@ -32,8 +32,8 @@ public sealed partial class PeopleService
     public FaceClassificationUndo ApplyClassificationChange(FaceClassificationChange change, SqliteTransaction transaction)
     {
         if (change.FaceIds is not { Length: > 0 and <= 5000 } || change.FaceIds.Any(id => id <= 0)
-            || change.Action is not ("ignore" or "move" or "unassign" or "resolve_conflict")
-            || (change.Action is "move" or "resolve_conflict") != (change.PersonId is > 0)
+            || change.Action is not ("ignore" or "move" or "unassign" or "resolve_conflict" or "reject")
+            || (change.Action is "move" or "resolve_conflict" or "reject") != (change.PersonId is > 0)
             || change.Action == "resolve_conflict" && (change.FaceIds.Length != 1
                 || change.ExpectedManualPersonId is not > 0 || change.ExpectedSuggestedPersonId is not > 0))
             throw new ArgumentException("face_classification_change_invalid");
@@ -52,6 +52,15 @@ public sealed partial class PeopleService
                 break;
             case "move":
                 changed = MoveFacesCore(ids, change.PersonId!.Value, transaction).Changed;
+                break;
+            case "reject":
+                changed = 0;
+                foreach (var id in ids)
+                {
+                    if (!MarkNotThisPersonCore(id, change.PersonId!.Value, transaction, suggestionOnly: true)) continue;
+                    changed++;
+                    RecordTrainingAction(new(id, change.PersonId, "reject", DateTime.UtcNow), transaction);
+                }
                 break;
             default:
                 foreach (var id in ids) MoveFaceToUnassignedCore(id, transaction);

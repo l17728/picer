@@ -37,13 +37,13 @@ public sealed partial class PicerDatabase
     {
         using var transaction = BeginTransaction();
         using var command = Command("""
-            CREATE TABLE face_classification_outbox(
+            CREATE TABLE IF NOT EXISTS face_classification_outbox(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL UNIQUE,
                 epoch TEXT NOT NULL, route TEXT NOT NULL, payload TEXT NOT NULL,
                 state TEXT NOT NULL DEFAULT 'pending', attempted INTEGER NOT NULL DEFAULT 0,
                 changed INTEGER NOT NULL DEFAULT 0, undo_token TEXT);
-            CREATE INDEX ix_face_classification_outbox_pending ON face_classification_outbox(state,seq);
-            CREATE TABLE face_classification_receipts(
+            CREATE INDEX IF NOT EXISTS ix_face_classification_outbox_pending ON face_classification_outbox(state,seq);
+            CREATE TABLE IF NOT EXISTS face_classification_receipts(
                 epoch TEXT NOT NULL, device_id TEXT NOT NULL, operation_id TEXT NOT NULL,
                 payload_hash TEXT NOT NULL, response TEXT NOT NULL,
                 PRIMARY KEY(epoch,device_id,operation_id));
@@ -140,14 +140,14 @@ public sealed partial class PicerDatabase
     {
         var epoch = GetMirrorCheckpoint()?.Epoch;
         HashSet<long> result = _isInMemory ? [] : FaceJournal.Read().Where(item =>
-            item.Entry.Epoch == epoch && item.Entry.Change.Action is "ignore" or "move" or "unassign" or "resolve_conflict")
+            item.Entry.Epoch == epoch && item.Entry.Change.Action is "ignore" or "move" or "unassign" or "resolve_conflict" or "reject")
             .SelectMany(item => item.Entry.Change.FaceIds).ToHashSet();
         using var command = Command("""
             SELECT DISTINCT item.value FROM face_classification_outbox queued,
                 json_each(queued.payload,'$.faceIds') item
             WHERE queued.route='classify' AND queued.state IN ('pending','received')
               AND queued.epoch=(SELECT epoch FROM mirror_checkpoint WHERE id=1)
-              AND json_extract(queued.payload,'$.action') IN ('ignore','move','unassign','resolve_conflict')
+              AND json_extract(queued.payload,'$.action') IN ('ignore','move','unassign','resolve_conflict','reject')
             """);
         using var reader = command.ExecuteReader();
         while (reader.Read()) result.Add(reader.GetInt64(0));
