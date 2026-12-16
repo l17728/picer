@@ -105,4 +105,24 @@ internal static class AgentConfiguration
     private static string PathName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Picer", "media-agent", "settings.json");
     public static MediaAgentSettings? Load() => MediaAgentSettings.Load(PathName, bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
     public static void Save(MediaAgentSettings settings) => settings.Save(PathName, bytes => ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
+
+    public static MediaAgentSettings LoadRelaySource(string endpointFile, string mediaRoot)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mediaRoot));
+        var authorized = Load()?.Roots ?? [];
+        if (!Directory.Exists(root) || !authorized.Any(path => ContainsRoot(path, root)))
+            throw new UnauthorizedAccessException("relay_media_root_not_authorized");
+        var endpoint = IndexBackendConfig.LoadConfiguredServiceEndpoint(endpointFile,
+            bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
+        if (endpoint?.BaseUrl is not { } address || !Uri.TryCreate(address, UriKind.Absolute, out var uri) || !uri.IsLoopback ||
+            uri.Scheme != Uri.UriSchemeHttps || endpoint.SpkiPin is null || endpoint.Token is null)
+            throw new InvalidOperationException("local_relay_endpoint_unavailable");
+        return new MediaAgentSettings(address, endpoint.Token, Convert.ToBase64String(endpoint.SpkiPin), [root]).Validate();
+    }
+
+    private static bool ContainsRoot(string authorized, string requested)
+    {
+        var relative = Path.GetRelativePath(authorized, requested);
+        return !Path.IsPathFullyQualified(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
 }

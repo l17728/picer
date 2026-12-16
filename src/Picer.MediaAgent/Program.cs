@@ -35,13 +35,26 @@ internal static class Program
     private const string SingleInstanceMutexName = "Global\\Picer.MediaAgent.Singleton";
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
-        using var mutex = new Mutex(true, SingleInstanceMutexName, out var acquired);
+        var relaySource = args is ["--relay-source", _, _];
+        if (args.Length != 0 && !relaySource) { Environment.ExitCode = 2; return; }
+        using var mutex = new Mutex(true, relaySource ? SingleInstanceMutexName + ".RelaySource" : SingleInstanceMutexName, out var acquired);
         if (!acquired) return;
-        Picer.Core.Logging.AppLogger.Initialize(Path.Combine(Path.GetTempPath(), "picer-media-agent-diagnostics"));
+        Picer.Core.Logging.AppLogger.Initialize(Path.Combine(Path.GetTempPath(), relaySource ? "picer-relay-source-diagnostics" : "picer-media-agent-diagnostics"));
+        MediaAgentSettings? relaySettings = null;
+        if (relaySource)
+        {
+            try { relaySettings = AgentConfiguration.LoadRelaySource(args[1], args[2]); }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or CryptographicException or JsonException or UnauthorizedAccessException)
+            {
+                Picer.Core.Logging.AppLogger.Warn("Relay source settings could not be loaded; errorType=" + exception.GetType().Name);
+                Environment.ExitCode = 2;
+                return;
+            }
+        }
         ApplicationConfiguration.Initialize();
-        using var agent = new AgentApplication();
+        using var agent = new AgentApplication(relaySettings);
         Application.Run();
     }
 }
@@ -52,6 +65,8 @@ internal sealed partial class AgentApplication : IDisposable
     private const long MaxAssetBytes = 64L * 1024 * 1024;
     private const int MaxTaskPayloadChars = 16 * 1024 * 1024;
     private readonly NotifyIcon _icon;
+    private readonly bool _readOnlyMedia;
+    private readonly string _logPath;
     private CancellationTokenSource _stop = new();
     private bool _changingConnection;
     private bool _settingsOpen;
@@ -78,27 +93,28 @@ internal sealed partial class AgentApplication : IDisposable
         ConnectTimeout = TimeSpan.FromSeconds(10)
     }) { Timeout = Timeout.InfiniteTimeSpan };
     private Task? _loop;
-    private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "picer-media-agent.log");
     private static readonly string[] SupportedVideoFaceModelPriority =
         ["insightface-arcface", "adaface", "arcface-paddle", "facex-zoo", "arcface", "sface"];
 
     private sealed record VideoFaceModelAttempt(string ModelVersion, List<object> Faces, int FrameCount,
         int FailedFrames, bool Unsupported, bool Fatal = false);
 
-    public AgentApplication()
+    public AgentApplication(MediaAgentSettings? relaySettings = null)
     {
+        _readOnlyMedia = relaySettings is not null;
+        _logPath = Path.Combine(Path.GetTempPath(), _readOnlyMedia ? "picer-relay-source.log" : "picer-media-agent.log");
         _directoryScanner = new((path, video, token) => Picer.Core.Indexing.DirectoryMediaMetadataReader.ReadAsync(path, video, token, Setting("PICER_FFMPEG_PATH")));
         var menu = new ContextMenuStrip();
         menu.Items.Add("查看连接代理", null, (_, _) => ShowConnectionStatus());
         menu.Items.Add("代理设置", null, async (_, _) => await ConfigureAsync());
         menu.Items.Add("重新连接", null, async (_, _) => await ReconnectAsync());
         menu.Items.Add("退出", null, (_, _) => Application.Exit());
-        _icon = new NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Visible = true, Text = "Picer 原图代理", ContextMenuStrip = menu };
+        _icon = new NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Visible = !_readOnlyMedia, Text = "Picer 原图代理", ContextMenuStrip = menu };
         _icon.DoubleClick += async (_, _) => await ConfigureAsync();
         try
         {
-            _settings = MediaAgentSettings.FromEnvironment(Environment.GetEnvironmentVariable) ?? AgentConfiguration.Load();
-            if (_settings is not null) AgentConfiguration.Save(_settings);
+            _settings = relaySettings ?? MediaAgentSettings.FromEnvironment(Environment.GetEnvironmentVariable) ?? AgentConfiguration.Load();
+            if (!_readOnlyMedia && _settings is not null) AgentConfiguration.Save(_settings);
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException or IOException or CryptographicException or JsonException or UnauthorizedAccessException)
         { Log("agent settings require repair; type=" + exception.GetType().Name); }
@@ -221,9 +237,9 @@ internal sealed partial class AgentApplication : IDisposable
         form.ShowDialog();
     }
 
-    private static void Log(string message)
+    private void Log(string message)
     {
-        try { File.AppendAllText(LogPath, $"{DateTime.UtcNow:O} {message}{Environment.NewLine}"); } catch { }
+        try { File.AppendAllText(_logPath, $"{DateTime.UtcNow:O} {message}{Environment.NewLine}"); } catch { }
     }
 
     private async Task HeartbeatAsync(ClientWebSocket socket, CancellationToken cancellationToken)
@@ -253,7 +269,10 @@ internal sealed partial class AgentApplication : IDisposable
             using var document = JsonDocument.Parse(message.Value);
             var root = document.RootElement;
             if (!root.TryGetProperty("type", out var type)) continue;
-            switch (type.GetString())
+            var operation = type.GetString();
+            if (_readOnlyMedia && operation is not ("media.open" or "media.preview" or "media.release" or "media.keepalive" or "media.cache.clear"))
+                continue;
+            switch (operation)
             {
                 case "media.cache.clear":
                     _mediaPreviews.Clear();
@@ -319,6 +338,7 @@ internal sealed partial class AgentApplication : IDisposable
 
     private string[] BuildCapabilities()
     {
+        if (_readOnlyMedia) return ["originalRead", "videoRead", "range", MediaWire.Capability, MediaWire.ReuseCapability, MediaWire.PreviewCapability];
         var capabilities = new List<string> { "originalRead", "videoRead", "range", "ai.proxy", "directory.media", Picer.Core.Gateway.MediaWire.Capability, Picer.Core.Gateway.MediaWire.ReuseCapability, Picer.Core.Gateway.MediaWire.AnalysisInputCapability, Picer.Core.Gateway.MediaWire.PreviewCapability };
         capabilities.Add(Picer.Core.Indexing.MediaConsistencyVerifier.Capability);
         var ffmpeg = Setting("PICER_FFMPEG_PATH");
