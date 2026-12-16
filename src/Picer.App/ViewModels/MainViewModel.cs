@@ -1287,8 +1287,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var current = await UiWork.ReadSnapshotAsync("Photo.EditDescription", _db,
                 reader => new CloudVisionRepository(reader).GetLatestCompleted(photo.Id)?.Result);
             var editor = new EditPhotoDescriptionWindow(current?.Summary ?? "", current?.ManualPeople ?? [],
-                (text, names) => UiWork.RunDatabaseAsync("Photo.SaveDescription",
-                    () => new CloudVisionRepository(_db).SaveManualDescription(photo, text, names)))
+                (text, names, token) => UiWork.RunDatabaseAsync("Photo.SaveDescription",
+                    () => new CloudVisionRepository(_db).SaveManualDescription(photo, text, names), token))
                 { Owner = Application.Current.MainWindow };
             if (editor.ShowDialog() != true) return;
             _services.QueueImmediateRemoteSync("照片描述与人物编辑");

@@ -18,6 +18,13 @@ public static class SharedImageAssets
         if (hash is { Length: 64 } && hash.All(Uri.IsHexDigit))
             return await GetCachedAsync(Cache.Value, scope, hash.ToLowerInvariant(), gateway, id, path, hash, preview, token);
 
+        if (gateway is HttpIndexGateway { UsesRelay: true } relay)
+        {
+            var media = await relay.GetMediaInfoAsync(id, false, token);
+            if (!media.SupportsStreaming) throw new IOException("image_asset_unavailable");
+            return await GetCachedAsync(Cache.Value, scope, $"{id}:{media.ETag}", gateway, id, path, null, preview, token);
+        }
+
         var snapshot = await UiWork.ReadSnapshotAsync("ImageAsset.Identity", AppServices.Db,
             db => (Record: db.GetImage(id), Epoch: db.GetMirrorCheckpoint()?.Epoch), token);
         var record = snapshot.Record;
@@ -36,6 +43,15 @@ public static class SharedImageAssets
         return cache.GetAsync(key, preview ? ".jpg" : Path.GetExtension(path), preview ? null : hash,
             async (target, cancellation) =>
             {
+                if (!preview && gateway is HttpIndexGateway { UsesRelay: true } relay)
+                {
+                    var media = await relay.GetMediaInfoAsync(id, false, cancellation);
+                    if (!media.SupportsStreaming || media.Length <= 0) throw new IOException("image_asset_unavailable");
+                    if (media.Length > 20L * 1024 * 1024 * 1024) throw new IOException("image_asset_too_large");
+                    await using var reader = new ParallelMediaReader(relay, id, false, media);
+                    await reader.DownloadAsync(target, cancellation);
+                    return;
+                }
                 await using var input = preview && gateway is HttpIndexGateway remote
                     ? await remote.OpenPreviewAsync(id, cancellation)
                     : await gateway.OpenOriginalImageAsync(id, cancellationToken: cancellation);

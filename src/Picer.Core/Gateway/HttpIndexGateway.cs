@@ -16,7 +16,7 @@ public sealed partial class HttpIndexGateway : IIndexGateway, IMediaAssetGateway
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly HttpClient _client;
     private readonly bool _ownsClient;
-    internal bool UsesRelay { get; init; }
+    public bool UsesRelay { get; internal init; }
     private string? _mirrorEpoch;
     private string? _readSnapshot;
     public async Task ReleaseReadSnapshotAsync(CancellationToken cancellationToken = default)

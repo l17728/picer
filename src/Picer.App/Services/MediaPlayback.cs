@@ -144,7 +144,15 @@ public static class MediaPlayback
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception exception)
-        { MessageBox.Show("读取或播放失败：" + (exception is InvalidDataException ? exception.Message : exception.GetType().Name), "播放失败"); }
+        {
+            var detail = exception switch
+            {
+                System.Net.Http.HttpRequestException { StatusCode: { } code } => $"HTTP {(int)code}",
+                InvalidDataException => exception.Message,
+                _ => exception.GetType().Name
+            };
+            MessageBox.Show("读取或播放失败：" + detail, "播放失败");
+        }
         finally
         {
             try { if (proxy is not null) await proxy.DisposeAsync(); }

@@ -12,6 +12,57 @@ namespace Picer.E2E;
 public sealed class SharedImageAssetsTests
 {
     [Fact]
+    public async Task RelayOriginalPhotoUsesVersionedRanges()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "picer-relay-original-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var data = RandomNumberGenerator.GetBytes(300_000);
+            var hash = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+            using var transport = new RelayPhotoHandler(data);
+            using var client = new HttpClient(transport) { BaseAddress = new Uri("https://fixture.invalid/") };
+            using var gateway = new HttpIndexGateway(client) { UsesRelay = true };
+            var original = await SharedImageAssets.GetCachedAsync(new PlayableMediaCache(root), "relay", hash,
+                gateway, 7, "photo.jpg", hash, preview: false, default);
+            Assert.Equal(data, await File.ReadAllBytesAsync(original));
+            Assert.Equal(1, transport.MetadataCalls);
+            Assert.True(transport.RangeCalls > 1);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class RelayPhotoHandler(byte[] data) : HttpMessageHandler
+    {
+        public int MetadataCalls;
+        public int RangeCalls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            const string version = "\"photo-version\"";
+            HttpResponseMessage response;
+            if (request.Method == HttpMethod.Head)
+            {
+                Interlocked.Increment(ref MetadataCalls);
+                response = new(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                response.Content.Headers.ContentLength = data.Length;
+                response.Headers.Add("X-Picer-Media-Streaming", "1");
+            }
+            else
+            {
+                var range = Assert.Single(request.Headers.Range!.Ranges);
+                Assert.Equal(version, Assert.Single(request.Headers.IfMatch).ToString());
+                Interlocked.Increment(ref RangeCalls);
+                var offset = (int)range.From!.Value;
+                var length = (int)(range.To!.Value - offset + 1);
+                response = new(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(data, offset, length) };
+                response.Content.Headers.ContentRange = new(range.From.Value, range.To.Value, data.Length);
+            }
+            response.Headers.ETag = new(version);
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
     public async Task VideoFaceThumbnailDoesNotRetainAnUnboundedFullFrame()
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-face-crop-" + Guid.NewGuid().ToString("N"));
