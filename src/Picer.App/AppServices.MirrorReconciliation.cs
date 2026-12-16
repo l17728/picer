@@ -66,7 +66,7 @@ public static partial class AppServices
         using var connection = Db.OpenIndependentConnection();
         using var query = connection.Command("""
             SELECT EXISTS(SELECT 1 FROM description_outbox WHERE acknowledged=0),
-                   EXISTS(SELECT 1 FROM face_classification_outbox WHERE state='pending')
+                   EXISTS(SELECT 1 FROM face_classification_outbox WHERE state IN ('pending','received'))
                    OR EXISTS(SELECT 1 FROM metadata_edits WHERE server_version=0 AND kind IN ('person','tag-link','album-link'))
             """);
         using var reader = query.ExecuteReader();

@@ -28,23 +28,36 @@ public sealed partial class IndexSyncClient
         await EnqueueFaceClassificationAsync(database, "undo-classification", new FaceClassificationUndoRequest(token), cancellationToken)
             .ConfigureAwait(false);
 
+    public Task<string> QueueFaceClassificationAsync(PicerDatabase database, FaceClassificationChange change,
+        CancellationToken cancellationToken = default) =>
+        PersistFaceClassificationAsync(database, "classify", change with
+        {
+            FaceIds = change.FaceIds.Distinct().Order().ToArray()
+        }, cancellationToken);
+
     private async Task<FaceClassificationChangeResult> EnqueueFaceClassificationAsync<T>(PicerDatabase database, string route,
         T request, CancellationToken cancellationToken)
     {
         if (!accountMode) return await ApplyFaceClassificationAsync(database, route, request, cancellationToken).ConfigureAwait(false);
-        if (!canWrite) throw new UnauthorizedAccessException("此设备没有照片空间的编辑权限");
-        var operationId = Guid.NewGuid().ToString("N");
-        using (var independent = database.OpenIndependentConnection())
-        {
-            var epoch = independent.GetMirrorCheckpoint()?.Epoch ?? throw new InvalidOperationException("请先刷新照片空间索引");
-            operationId = independent.EnqueueFaceClassification(operationId, epoch, route, JsonSerializer.Serialize(request, Json));
-        }
+        var operationId = await PersistFaceClassificationAsync(database, route, request, cancellationToken).ConfigureAwait(false);
         if (await DrainFaceClassificationAsync(database, operationId, cancellationToken).ConfigureAwait(false) is { } result)
             return result;
         using var readback = database.OpenIndependentConnection();
         if (readback.GetSavedFaceClassification(operationId) is { } saved)
             return new(saved.Changed, saved.UndoToken, []);
         throw new InvalidOperationException("人脸操作未获确认，请刷新或检查待提交记录");
+    }
+
+    private Task<string> PersistFaceClassificationAsync<T>(PicerDatabase database, string route, T request,
+        CancellationToken cancellationToken)
+    {
+        if (!accountMode || !canWrite) throw new UnauthorizedAccessException("此设备没有照片空间的编辑权限");
+        return Task.Run(() =>
+        {
+            using var independent = database.OpenIndependentConnection();
+            var epoch = independent.GetMirrorCheckpoint()?.Epoch ?? throw new InvalidOperationException("请先刷新照片空间索引");
+            return independent.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch, route, JsonSerializer.Serialize(request, Json));
+        }, cancellationToken);
     }
 
     public Task ResumeFaceClassificationAsync(PicerDatabase database, CancellationToken cancellationToken = default) =>
@@ -67,13 +80,26 @@ public sealed partial class IndexSyncClient
                     if (entry.Id == requested) throw new InvalidOperationException("照片空间版本已变更，人脸操作需要复核");
                     continue;
                 }
-                if (!independent.MarkFaceClassificationAttempted(entry.Id)) continue;
                 FaceClassificationChangeResult result;
                 try
                 {
-                    using var payload = JsonDocument.Parse(entry.Payload);
-                    result = await ApplyFaceClassificationAsync(database, entry.Route + "-durable", payload.RootElement,
-                        cancellationToken, entry.Id, entry.Epoch).ConfigureAwait(false);
+                    var recorded = independent.ReadFaceClassificationReceipt(entry.Id, entry.Epoch);
+                    if (recorded is null)
+                    {
+                        if (!independent.MarkFaceClassificationAttempted(entry.Id)) continue;
+                        using var payload = JsonDocument.Parse(entry.Payload);
+                        recorded = await SendFaceClassificationAsync(independent, entry.Route + "-durable", payload.RootElement,
+                            cancellationToken, entry.Id, entry.Epoch).ConfigureAwait(false);
+                        independent.RecordFaceClassificationReceipt(entry.Id, entry.Epoch, recorded);
+                        Picer.Core.Logging.AppLogger.Info($"Manual face and catalog receipt persisted: action={entry.Route}; changed={recorded.Changed}");
+                    }
+                    result = recorded;
+                    await Task.Run(() =>
+                    {
+                        if (entry.Route == "catalog-edit") independent.ApplyManualCatalogReceipt(result);
+                        else independent.MergeMetadataEdits(result.Edits, applyOnlyChangedFields: true);
+                        independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
+                    }, cancellationToken).ConfigureAwait(false);
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.BadRequest or
                     HttpStatusCode.Forbidden or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
@@ -88,7 +114,6 @@ public sealed partial class IndexSyncClient
                     if (entry.Id == requested) throw;
                     continue;
                 }
-                independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
                 if (entry.Id == requested) return result;
             }
             return null;
@@ -97,7 +122,7 @@ public sealed partial class IndexSyncClient
     }
 
     private async Task<FaceClassificationChangeResult> ApplyFaceClassificationAsync<T>(PicerDatabase database, string path,
-        T request, CancellationToken cancellationToken, string? operationId = null, string? epoch = null)
+        T request, CancellationToken cancellationToken)
     {
         if (!canWrite) throw new UnauthorizedAccessException("此设备没有编辑照片空间的权限。");
         await _metadataSyncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -106,17 +131,20 @@ public sealed partial class IndexSyncClient
             using var independent = database.OpenIndependentConnection();
             if (independent.GetMirrorCheckpoint() is null)
                 throw new InvalidOperationException("请先刷新照片空间索引。");
-            var endpoint = path == "catalog-edit-durable" ? "api/sync/v2/catalog/edit-durable" : "api/sync/v2/people/" + path;
-            using var response = await PostMirrorEditAsync(endpoint, request, independent, cancellationToken, operationId, epoch)
-                .ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            var result = await response.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(Json, cancellationToken)
-                .ConfigureAwait(false) ?? throw new InvalidDataException("服务端未返回分类回执。");
-            if (path == "catalog-edit-durable")
-                await WriteDatabaseAsync(() => independent.ApplyManualCatalogReceipt(result), cancellationToken).ConfigureAwait(false);
-            else await MergeMetadataAsync(independent, result.Edits, cancellationToken).ConfigureAwait(false);
+            var result = await SendFaceClassificationAsync(independent, path, request, cancellationToken).ConfigureAwait(false);
+            await MergeMetadataAsync(independent, result.Edits, cancellationToken).ConfigureAwait(false);
             return result;
         }
         finally { _metadataSyncGate.Release(); }
+    }
+
+    private async Task<FaceClassificationChangeResult> SendFaceClassificationAsync<T>(PicerDatabase database, string path,
+        T request, CancellationToken cancellationToken, string? operationId = null, string? epoch = null)
+    {
+        var endpoint = path == "catalog-edit-durable" ? "api/sync/v2/catalog/edit-durable" : "api/sync/v2/people/" + path;
+        using var response = await PostMirrorEditAsync(endpoint, request, database, cancellationToken, operationId, epoch).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(Json, cancellationToken)
+            .ConfigureAwait(false) ?? throw new InvalidDataException("服务端未返回分类回执。");
     }
 }

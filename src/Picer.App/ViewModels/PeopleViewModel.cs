@@ -853,6 +853,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             await _faceClassificationGate.WaitAsync(cancellation.Token);
             _faceClassificationGate.Release();
             classificationAtRead = _faceClassificationSequence;
+            var queuedIgnores = await ReadQueuedIgnoresAsync(cancellation.Token);
             snapshot = _services.ServiceMode
                 ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(showPendingFaces ? "pending" : "summary",
                     modelVersion, limit: showPendingFaces ? 5000 : 1, cancellationToken: cancellation.Token)
@@ -871,11 +872,28 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 }, cancellation.Token);
             if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true })
             {
-                classificationQueue = await Task.Run(() =>
+                var queuedState = await Task.Run(() =>
                 {
                     using var reader = _database.OpenIndependentConnection();
-                    return reader.GetFaceClassificationQueueCounts();
+                    return (Counts: reader.GetFaceClassificationQueueCounts(), Ignores: reader.GetQueuedIgnoredFaceIds());
                 }, cancellation.Token);
+                classificationQueue = queuedState.Counts;
+                queuedIgnores.UnionWith(queuedState.Ignores);
+                if (classificationAtRead == _faceClassificationSequence)
+                    _queuedIgnoreInView.IntersectWith(queuedState.Ignores);
+                if (queuedIgnores.Count > 0)
+                    snapshot = snapshot with
+                    {
+                        Faces = snapshot.Faces.Where(face => !queuedIgnores.Contains(face.FaceId)).ToArray(),
+                        Clusters = snapshot.Clusters.Select(cluster => cluster with
+                        {
+                            Faces = cluster.Faces.Where(face => !queuedIgnores.Contains(face.FaceId)).ToArray()
+                        }).Where(cluster => cluster.Faces.Count >= 2).ToArray(),
+                        SuggestedGroups = snapshot.SuggestedGroups.Select(group => group with
+                        {
+                            Faces = group.Faces.Where(face => !queuedIgnores.Contains(face.FaceId)).ToArray()
+                        }).Where(group => group.IsAssignmentConflict || group.Faces.Count > 0).ToArray()
+                    };
             }
             cancellation.Token.ThrowIfCancellationRequested();
             if (classificationAtRead == _faceClassificationSequence && _pendingFaceClassifications == 0) break;
@@ -2345,8 +2363,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         => await IgnoreFacesAsync([face]);
 
     private readonly SemaphoreSlim _faceClassificationGate = new(1, 1);
+    private readonly HashSet<long> _queuedIgnoreInView = [];
     private long _faceClassificationSequence;
     private int _pendingFaceClassifications;
+    private int _pendingLocalIgnoreWrites;
     private FaceClassificationUndo? _localClassificationUndo;
 
     private async Task<int?> TryApplyReversibleClassificationAsync(FaceClassificationChange change)
@@ -2391,29 +2411,29 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     public async Task UndoFaceClassificationAsync()
     {
-        if (!await _faceClassificationGate.WaitAsync(0))
+        if (_pendingLocalIgnoreWrites != 0 || !await _faceClassificationGate.WaitAsync(0))
         {
             StatusText = "请等待当前人脸分类完成";
             return;
         }
+        var canceledUnsent = false;
         try
         {
             if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true } sync)
             {
                 using var connection = _database.OpenIndependentConnection();
                 var epoch = connection.GetMirrorCheckpoint()?.Epoch;
-                if (epoch is not null && connection.CancelLastUnsentFaceClassification(epoch))
+                canceledUnsent = epoch is not null && connection.CancelLastUnsentFaceClassification(epoch);
+                if (!canceledUnsent)
                 {
-                    StatusText = "已取消尚未发送的人脸分类";
-                    return;
+                    var token = epoch is null ? null : connection.GetLastFaceClassificationUndo(epoch);
+                    if (token is null)
+                    {
+                        StatusText = "没有可撤销的人脸分类，待确认的操作会继续同步";
+                        return;
+                    }
+                    await sync.UndoFaceClassificationAsync(_database, token);
                 }
-                var token = epoch is null ? null : connection.GetLastFaceClassificationUndo(epoch);
-                if (token is null)
-                {
-                    StatusText = "没有可撤销的人脸分类，待确认的操作会继续同步";
-                    return;
-                }
-                await sync.UndoFaceClassificationAsync(_database, token);
             }
             else if (!_services.ServiceMode && _localClassificationUndo is { } receipt)
             {
@@ -2436,7 +2456,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
         finally { _faceClassificationGate.Release(); }
         await RefreshAsync();
-        StatusText = "已撤销上一次人脸分类";
+        StatusText = canceledUnsent ? "已取消尚未发送的人脸分类" : "已撤销上一次人脸分类";
     }
 
     public async Task IgnoreFacesAsync(IReadOnlyCollection<UnassignedFaceViewModel> faces)
@@ -2446,6 +2466,30 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             .ToDictionary(group => group.Key, group => group.Select(face => face.Record.SuggestedPersonId).FirstOrDefault());
         var faceIds = expandedFaces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
+        if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true } sync)
+        {
+            string queuedOperation;
+            StatusText = $"正在记录 {faceIds.Length} 张人脸的不分类标记…";
+            _pendingLocalIgnoreWrites++;
+            try
+            {
+                queuedOperation = await sync.QueueFaceClassificationAsync(_database, new(faceIds, "ignore"));
+            }
+            catch (Exception exception)
+            {
+                AppLogger.Warn($"People ignore queue write failed; errorType={exception.GetType().Name}");
+                StatusText = "不分类标记未能写入本机队列，请重试";
+                return;
+            }
+            finally { _pendingLocalIgnoreWrites--; }
+            var revision = ++_faceClassificationSequence;
+            _queuedIgnoreInView.UnionWith(faceIds);
+            _ = CompleteQueuedIgnoreAsync(sync, queuedOperation, faceIds, revision);
+            RemoveFacesFromCurrentView(faceIds);
+            StatusText = $"已保存 {faceIds.Length} 张人脸的不分类标记，后台正在同步";
+            AppLogger.Info($"People ignore queued locally: requested={faceIds.Length}");
+            return;
+        }
         StatusText = $"正在保存 {faceIds.Length} 张人脸的不分类标记，确认后移出列表…";
         var changed = 0;
         try
@@ -2514,6 +2558,46 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     public Task IgnoreCandidateClusterAsync(CandidateClusterViewModel cluster)
         => IgnoreFacesAsync(cluster.Faces.Select(CreateFaceItem).ToArray());
 
+    private Task<HashSet<long>> ReadQueuedIgnoresAsync(CancellationToken cancellationToken) =>
+        _services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true }
+            ? Task.Run(() =>
+            {
+                using var reader = _database.OpenIndependentConnection();
+                return reader.GetQueuedIgnoredFaceIds();
+            }, cancellationToken)
+            : Task.FromResult(new HashSet<long>());
+
+    private async Task CompleteQueuedIgnoreAsync(IndexSyncClient sync, string operationId, long[] faceIds, long revision)
+    {
+        string? state;
+        try
+        {
+            await Task.Run(() => sync.ResumeFaceClassificationAsync(_database));
+            state = await Task.Run(() =>
+            {
+                using var reader = _database.OpenIndependentConnection();
+                return reader.GetFaceClassificationState(operationId);
+            });
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"People queued ignore deferred; errorType={exception.GetType().Name}");
+            AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
+            return;
+        }
+        _queuedIgnoreInView.ExceptWith(faceIds);
+        try { await RefreshAsync(); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"People queued ignore view refresh deferred; errorType={exception.GetType().Name}");
+            return;
+        }
+        if (revision == _faceClassificationSequence && state is "saved" or "review")
+            StatusText = state == "saved" ? $"已将 {faceIds.Length} 张人脸移到不分类，可按 Ctrl+Z 撤销"
+                : "不分类操作需要复核，请查看重新刷新的列表";
+    }
+
     [RelayCommand]
     private Task ShowUnassignedFacesAsync() => ShowUnassignedFacesCoreAsync(collapseBursts: true);
 
@@ -2534,6 +2618,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var modelVersion = SelectedFaceModelVersion;
         try
         {
+            var queuedIgnores = await ReadQueuedIgnoresAsync(cancellation.Token);
             var snapshot = refreshSnapshot ?? (_services.ServiceMode
                 ? await _services.Gateway.GetPeopleBrowseSnapshotAsync("pending", modelVersion, limit: 5000, cancellationToken: cancellation.Token)
                 : await UiWork.ReadSnapshotAsync("People.Pending", _database, connection =>
@@ -2545,7 +2630,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                         reader.GetFacePartitionCounts(modelVersion ?? "insightface-arcface"), reader.GetIgnoredFaceCount(), reader.GetSummary(),
                         reader.GetFaceTrainingHistory(modelVersion ?? "insightface-arcface"));
                 }, cancellation.Token));
-            var records = snapshot.Faces;
+            queuedIgnores.UnionWith(await ReadQueuedIgnoresAsync(cancellation.Token));
+            IReadOnlyList<UnassignedFaceRecord> records = queuedIgnores.Count == 0 ? snapshot.Faces
+                : snapshot.Faces.Where(face => !queuedIgnores.Contains(face.FaceId)).ToArray();
             cancellation.Token.ThrowIfCancellationRequested();
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Unassigned) return;
             // A model switch should paint the pending faces immediately. The
@@ -2567,6 +2654,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 UnassignedFaces.Clear();
                 await UiWork.AddInBatchesAsync(items, item =>
                 {
+                    if (_queuedIgnoreInView.Contains(item.FaceId)) return;
                     UnassignedFaces.Add(item); DisplayedFaces.Add(item);
                     QueueDisplayedFaceThumbnail(item, cancellation.Token);
                 }, cancellation.Token, batchSize: 30);

@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Picer.Core.People;
+using System.Text.Json;
 
 namespace Picer.Core.Data;
 
@@ -33,9 +34,9 @@ public sealed partial class PicerDatabase
             INSERT INTO face_classification_outbox(operation_id,epoch,route,payload)
             SELECT $id,$epoch,$route,$payload WHERE NOT EXISTS (
                 SELECT 1 FROM face_classification_outbox
-                WHERE epoch=$epoch AND route=$route AND payload=$payload AND state='pending');
+                WHERE epoch=$epoch AND route=$route AND payload=$payload AND state IN ('pending','received'));
             SELECT operation_id FROM face_classification_outbox
-            WHERE epoch=$epoch AND route=$route AND payload=$payload AND state='pending' ORDER BY seq LIMIT 1;
+            WHERE epoch=$epoch AND route=$route AND payload=$payload AND state IN ('pending','received') ORDER BY seq LIMIT 1;
             """);
         command.Transaction = transaction;
         command.Parameters.AddWithValue("$id", id);
@@ -50,7 +51,8 @@ public sealed partial class PicerDatabase
     public (string Id, string Epoch, string Route, string Payload)? NextFaceClassification()
     {
         using var command = Command("""
-            SELECT operation_id,epoch,route,payload FROM face_classification_outbox WHERE state='pending' ORDER BY seq LIMIT 1
+            SELECT operation_id,epoch,route,payload FROM face_classification_outbox
+            WHERE state IN ('pending','received') ORDER BY seq LIMIT 1
             """);
         using var reader = command.ExecuteReader();
         return reader.Read() ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)) : null;
@@ -77,6 +79,51 @@ public sealed partial class PicerDatabase
         command.ExecuteNonQuery();
     }
 
+    public void RecordFaceClassificationReceipt(string id, string epoch, FaceClassificationChangeResult receipt)
+    {
+        using var transaction = BeginTransaction();
+        using var command = Command("""
+            INSERT OR IGNORE INTO face_classification_receipts(epoch,device_id,operation_id,payload_hash,response)
+            VALUES($epoch,'client-mirror',$id,'', $response);
+            UPDATE face_classification_outbox SET state='received',changed=$changed,undo_token=$undo
+            WHERE operation_id=$id AND state='pending';
+            """);
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$epoch", epoch);
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$response", JsonSerializer.Serialize(receipt));
+        command.Parameters.AddWithValue("$changed", receipt.Changed);
+        command.Parameters.AddWithValue("$undo", (object?)receipt.UndoToken ?? DBNull.Value);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public FaceClassificationChangeResult? ReadFaceClassificationReceipt(string id, string epoch)
+    {
+        using var command = Command("""
+            SELECT response FROM face_classification_receipts
+            WHERE epoch=$epoch AND device_id='client-mirror' AND operation_id=$id
+            """);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<FaceClassificationChangeResult>(json) : null;
+    }
+
+    public HashSet<long> GetQueuedIgnoredFaceIds()
+    {
+        using var command = Command("""
+            SELECT DISTINCT item.value FROM face_classification_outbox queued,
+                json_each(queued.payload,'$.faceIds') item
+            WHERE queued.route='classify' AND queued.state IN ('pending','received')
+              AND queued.epoch=(SELECT epoch FROM mirror_checkpoint WHERE id=1)
+              AND json_extract(queued.payload,'$.action')='ignore'
+            """);
+        using var reader = command.ExecuteReader();
+        var result = new HashSet<long>();
+        while (reader.Read()) result.Add(reader.GetInt64(0));
+        return result;
+    }
+
     public (int Changed, string? UndoToken)? GetSavedFaceClassification(string id)
     {
         using var command = Command("""
@@ -87,12 +134,19 @@ public sealed partial class PicerDatabase
         return reader.Read() ? (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1)) : null;
     }
 
+    public string? GetFaceClassificationState(string id)
+    {
+        using var command = Command("SELECT state FROM face_classification_outbox WHERE operation_id=$id");
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteScalar() as string;
+    }
+
     public string? GetLastFaceClassificationUndo(string epoch)
     {
         using var command = Command("""
             SELECT undo_token FROM face_classification_outbox
             WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state='pending'
+            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('pending','received')
                 AND route IN ('classify','undo-classification'))
             AND seq > COALESCE((SELECT MAX(seq) FROM face_classification_outbox
                 WHERE epoch=$epoch AND route='undo-classification' AND state IN ('saved','pending')),0)
@@ -106,7 +160,7 @@ public sealed partial class PicerDatabase
     {
         using var command = Command("""
             UPDATE face_classification_outbox SET state='canceled'
-            WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending')
+            WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending','received')
                 AND route IN ('classify','undo-classification'))
               AND state='pending' AND attempted=0 AND route='classify'
             """);
@@ -123,7 +177,7 @@ public sealed partial class PicerDatabase
     private (int Pending, int Review) GetManualOperationQueueCounts(bool catalog)
     {
         using var command = Command("""
-            SELECT count(*) FILTER (WHERE state='pending'),count(*) FILTER (WHERE state='review')
+            SELECT count(*) FILTER (WHERE state IN ('pending','received')),count(*) FILTER (WHERE state='review')
             FROM face_classification_outbox
             WHERE (route='catalog-edit')=$catalog
             """);

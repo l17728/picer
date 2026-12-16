@@ -9,6 +9,45 @@ namespace Picer.Tests;
 public sealed class MetadataAcknowledgmentUploadTests
 {
     [Fact]
+    public async Task QueuedIgnoreIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "mirror.db");
+        try
+        {
+            using (var database = new PicerDatabase(path))
+            using (var client = CreateClient())
+            {
+                database.SaveMirrorCheckpoint(new("epoch", 0, 0));
+                var id = await client.QueueFaceClassificationAsync(database, new([7, 8], "ignore"));
+                Assert.Equal(new long[] { 7, 8 }, database.GetQueuedIgnoredFaceIds().Order());
+                Assert.Equal("pending", database.GetFaceClassificationState(id));
+                Assert.True(database.MarkFaceClassificationAttempted(id));
+                database.RecordFaceClassificationReceipt(id, "epoch", new(2, "undo", []));
+                Assert.Equal("received", database.GetFaceClassificationState(id));
+                Assert.Equal(2, database.GetQueuedIgnoredFaceIds().Count);
+            }
+
+            using var restarted = new PicerDatabase(path);
+            using var resumed = CreateClient();
+            await resumed.ResumeFaceClassificationAsync(restarted);
+            Assert.Null(restarted.NextFaceClassification());
+            Assert.Empty(restarted.GetQueuedIgnoredFaceIds());
+            Assert.Equal("undo", restarted.GetLastFaceClassificationUndo("epoch"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+
+        static IndexSyncClient CreateClient() => new(new HttpClient(new Handler(_ =>
+            throw new InvalidOperationException("unexpected_network_request"))) { BaseAddress = new Uri("https://fixture.invalid/") },
+            accountMode: true, databaseWork: (_, _) => throw new InvalidOperationException("unexpected_shared_writer"));
+    }
+
+    [Fact]
     public void CatalogReceiptWithConflictingMirrorIdDoesNotOverwriteLocalCatalog()
     {
         using var db = new PicerDatabase(":memory:");
