@@ -54,23 +54,32 @@ public static partial class AppServices
     public static void ResumeRemoteMirrorReconciliation()
     {
         if (!ServiceMode) return;
-        var pending = GetPendingManualEdits();
-        if (pending.Descriptions) QueueDescriptionSync();
-        if (pending.Metadata || File.Exists(MirrorReconciliationMarkerPath))
+        try
+        {
+            var pending = SyncClient is { CanPublishAccountEdits: true } ? ReadPendingManualEdits(Db) : default;
+            if (pending.Descriptions) QueueDescriptionSync();
+            if (pending.Metadata || File.Exists(MirrorReconciliationMarkerPath))
+                QueueRemoteMirrorReconciliation("startup pending marker");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppLogger.Warn($"Startup manual edit queue check deferred; errorType={exception.GetType().Name}");
             QueueRemoteMirrorReconciliation("startup pending marker");
+        }
     }
 
-    private static (bool Descriptions, bool Metadata) GetPendingManualEdits()
+    internal static (bool Descriptions, bool Metadata) ReadPendingManualEdits(Picer.Core.Data.PicerDatabase database)
     {
-        if (SyncClient is not { UsesAccountSpace: true }) return default;
-        using var connection = Db.OpenIndependentConnection();
+        using var connection = database.OpenReadOnlyConnection();
+        var staged = connection.HasStagedFaceClassifications();
         using var query = connection.Command("""
             SELECT EXISTS(SELECT 1 FROM description_outbox WHERE acknowledged=0),
                    EXISTS(SELECT 1 FROM face_classification_outbox WHERE state IN ('pending','received'))
-                   OR EXISTS(SELECT 1 FROM metadata_edits WHERE server_version=0 AND kind IN ('person','tag-link','album-link'))
+                   OR EXISTS(SELECT 1 FROM metadata_edits WHERE server_version=0 AND kind IN
+                       ('person','tag-link','album-link','face-state','face-rejection','video-face-state','video-face-rejection'))
             """);
         using var reader = query.ExecuteReader();
-        return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1) || connection.HasStagedFaceClassifications()) : default;
+        return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1) || staged) : default;
     }
 
     private static async Task RunRemoteMirrorReconciliationAsync()
@@ -88,13 +97,19 @@ public static partial class AppServices
                     exception => AppLogger.Warn($"Remote mirror reconciliation retry deferred; errorType={exception.GetType().Name}"),
                     () =>
                     {
-                        try { File.Delete(MirrorReconciliationMarkerPath); }
+                        try
+                        {
+                            if (Volatile.Read(ref _mirrorReconciliationRequested) == 0)
+                                File.Delete(MirrorReconciliationMarkerPath);
+                        }
                         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                         {
                             AppLogger.Warn($"Remote mirror reconciled but pending marker cleanup failed; errorType={exception.GetType().Name}");
                         }
                         AppLogger.Info("Remote mirror reconciliation completed after retry");
-                    }).ConfigureAwait(false);
+                    },
+                    hasPending: () => SyncClient is { CanPublishAccountEdits: true } && ReadPendingManualEdits(Db).Metadata)
+                    .ConfigureAwait(false);
             } while (!token.IsCancellationRequested && Volatile.Read(ref _mirrorReconciliationRequested) != 0);
         }
         finally
@@ -108,7 +123,7 @@ public static partial class AppServices
 
     internal static async Task RetryRemoteMirrorUntilSuccessAsync(Func<CancellationToken, Task> synchronize,
         CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-        Action<Exception>? onFailure = null, Action? onSuccess = null)
+        Action<Exception>? onFailure = null, Action? onSuccess = null, Func<bool>? hasPending = null)
     {
         delayAsync ??= Task.Delay;
         var delay = TimeSpan.FromSeconds(5);
@@ -118,6 +133,8 @@ public static partial class AppServices
             {
                 await delayAsync(delay, cancellationToken).ConfigureAwait(false);
                 await synchronize(cancellationToken).ConfigureAwait(false);
+                // The first checkpoint may have been created after publication was skipped.
+                if (hasPending?.Invoke() == true) throw new InvalidOperationException("manual_edits_still_pending");
                 onSuccess?.Invoke();
                 return;
             }

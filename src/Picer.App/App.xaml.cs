@@ -314,12 +314,14 @@ public partial class App : Application
         finally
         {
             if (!cancellationToken.IsCancellationRequested)
+            {
+                AppServices.ResumeRemoteMirrorReconciliation();
                 AppServices.StartSpaceNotifications(async () =>
                 {
                     if (_mainViewModel is not null)
                         await _mainViewModel.RefreshFromRemoteMirrorAsync(localSourceUpdate: !AppServices.ServiceMode);
                 },notificationBaseline);
-            AppServices.ResumeRemoteMirrorReconciliation();
+            }
         }
     }
 

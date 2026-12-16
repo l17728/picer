@@ -23,6 +23,7 @@ public sealed partial class IndexSyncClient
 {
     private readonly SemaphoreSlim _faceOutboxGate = new(1, 1);
     public bool UsesAccountSpace => accountMode;
+    public bool CanPublishAccountEdits => accountMode && canWrite;
     public event EventHandler<VideoNamingSettlement>? VideoNamingSettled;
     public event EventHandler<PhotoClassificationSettlement>? PhotoClassificationSettled;
 
