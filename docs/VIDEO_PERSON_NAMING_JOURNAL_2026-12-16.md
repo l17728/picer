@@ -5,3 +5,11 @@
 本地图库使用单一 SQLite 事务创建人物并归类。账户图库收到回执后更新当前视频的卡片、分组与人物选项。
 
 Windows x64 Release 路径为 `G:/picer/artifacts/video-person-naming-20261216/gui/Picer.App.exe`。
+
+## 验证和上线
+
+- 22 项核心测试和 16 项桌面回归通过。核心测试覆盖本机日志与回执恢复、批次失败回滚和相同编号重放。
+- 正式构建来自隔离工作树提交 `2ba2bea`。Windows 应用 DLL SHA-256 为 `839105E0310DE8140916AED8B035B80D1F1E90CD88C252558801A84F9ED3A1B5`。正式主窗口和开始菜单快捷方式已切换。
+- IndexService 部署编号为 `20261216T131545355Z`，正式 Linux 构建位于 `G:/picer/artifacts/video-person-naming-production-20261216/20261216T131545355Z/publish/Picer.IndexService`，SHA-256 为 `3fe1c9b9813a0fe880fa6d3dc573774cdfa2eec417a952d13faebabc1b3a3bd4`。五库停写备份位于 `/opt/picer-index.backup-20261216T131545355Z`。
+- 首次发布在停服务前因磁盘预留检查中止。清理软件包缓存和该次失败产生的重复发布文件后，使用新部署编号完成。
+- 生产接口以不存在的视频人脸探测，返回预期冲突。建人、归类及回放使用隔离数据验证。原分类作业续跑，配置为四路并发且不限制调用次数。
