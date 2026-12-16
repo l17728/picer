@@ -5,6 +5,9 @@ using Microsoft.Data.Sqlite;
 using Picer.Core.Data;
 using Picer.Core.Identity;
 using Picer.Core.People;
+using Picer.Core.Gateway;
+using Picer.Core.Search;
+using System.Globalization;
 
 namespace Picer.IndexService.Identity;
 
@@ -48,6 +51,9 @@ public sealed partial class SpaceSyncApi
                         ? Results.Content(reader.GetString(1), "application/json")
                         : Results.Conflict(new { error = "face_operation_id_conflict" });
             }
+            if (path == "/api/sync/v2/catalog/edit-durable")
+                return Complete(ApplyManualCatalogChange(database, payload, transaction));
+
             var people = new PeopleService(database);
             FaceClassificationUndo receipt;
             string? token;
@@ -70,24 +76,83 @@ public sealed partial class SpaceSyncApi
             var edits = database.GetPendingMetadataEdits(transaction).Where(edit => ids.Contains(edit.EntityId)
                 && edit.Kind is "face-state" or "face-rejection").ToArray();
             var accepted = database.AcceptMetadataEditsInTransaction(edits, transaction);
-            var result = new FaceClassificationChangeResult(receipt.Changed, token, accepted);
-            if (durable)
+            return Complete(new FaceClassificationChangeResult(receipt.Changed, token, accepted));
+
+            IResult Complete(FaceClassificationChangeResult result)
             {
-                operation.CommandText = """
-                    INSERT INTO face_classification_receipts(epoch,device_id,operation_id,payload_hash,response)
-                    VALUES($epoch,$device,$id,$hash,$response)
-                    """;
-                operation.Parameters.AddWithValue("$hash", payloadHash);
-                operation.Parameters.AddWithValue("$response", JsonSerializer.Serialize(result, DeviceAuthorization.Json));
-                operation.ExecuteNonQuery();
+                if (durable)
+                {
+                    operation.CommandText = """
+                        INSERT INTO face_classification_receipts(epoch,device_id,operation_id,payload_hash,response)
+                        VALUES($epoch,$device,$id,$hash,$response)
+                        """;
+                    operation.Parameters.AddWithValue("$hash", payloadHash);
+                    operation.Parameters.AddWithValue("$response", JsonSerializer.Serialize(result, DeviceAuthorization.Json));
+                    operation.ExecuteNonQuery();
+                }
+                transaction.Commit();
+                return Results.Json(result);
             }
-            transaction.Commit();
-            return Results.Json(result);
+        }
+        catch (ArgumentException) when (path == "/api/sync/v2/catalog/edit-durable")
+        {
+            return Results.BadRequest(new { error = "catalog_change_invalid" });
         }
         catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException or CryptographicException
             || exception is SqliteException { SqliteErrorCode: 19 })
         {
             return Results.Conflict(new { error = "face_classification_conflict" });
         }
+    }
+
+    private static FaceClassificationChangeResult ApplyManualCatalogChange(PicerDatabase database, byte[] payload,
+        SqliteTransaction transaction)
+    {
+        var change = DeviceAuthorization.ReadDocument<ManualCatalogChange>(payload, 2 * 1024 * 1024);
+        if (change.ImageIds is not { Length: <= 50000 } || change.ImageIds.Any(id => id <= 0))
+            throw new ArgumentException("catalog_images_invalid");
+        var ids = change.ImageIds.ToHashSet();
+        using (var images = database.Command("""
+            SELECT COUNT(*) FROM images WHERE status='active' AND id IN (SELECT value FROM json_each($ids))
+            """))
+        {
+            images.Transaction = transaction;
+            images.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            if ((long)images.ExecuteScalar()! != ids.Count) throw new InvalidOperationException("catalog_image_unavailable");
+        }
+        IReadOnlyList<Tag> tags = [];
+        Album? album = null;
+        switch (change.Action)
+        {
+            case "create-tag-album":
+                var linked = SemanticEngine.AddTagWithAlbum(database, RequireName(change.Name), ids, transaction);
+                tags = [linked.Tag];
+                album = linked.Album;
+                break;
+            case "create-album" when ids.Count == 0:
+                var name = RequireName(change.Name);
+                album = SemanticEngine.FindAlbumByName(database, name, transaction)
+                    ?? SemanticEngine.AddAlbum(database, name, transaction: transaction);
+                break;
+            case "photo-tags" when ids.Count > 0 && change.Tags is { Length: > 0 } changes &&
+                (long)ids.Count * changes.Length <= 50000:
+                var normalized = changes.Select(tag => (RequireName(tag?.Name), tag!.Assigned)).ToArray();
+                if (normalized.Select(tag => tag.Item1).Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Length)
+                    throw new ArgumentException("catalog_tags_ambiguous");
+                tags = SemanticEngine.ApplyPhotoTagChanges(database, ids, normalized, transaction);
+                break;
+            default:
+                throw new ArgumentException("catalog_action_invalid");
+        }
+        var tagIds = tags.Select(tag => tag.Id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
+        var imageIds = ids.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
+        var edits = database.GetPendingMetadataEdits(transaction).Where(edit =>
+            edit.Kind == "tag-link" && ids.Contains(edit.EntityId) && tagIds.Contains(edit.Field) ||
+            edit.Kind == "album-link" && edit.EntityId == album?.Id && imageIds.Contains(edit.Field)).ToArray();
+        var accepted = database.AcceptMetadataEditsInTransaction(edits, transaction);
+        return new FaceClassificationChangeResult(ids.Count, null, accepted) { Tags = tags, Albums = album is null ? [] : [album] };
+
+        static string RequireName(string? value) => value?.Trim() is { Length: > 0 and <= 100 } name
+            ? name : throw new ArgumentException("catalog_name_invalid");
     }
 }

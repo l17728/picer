@@ -11,6 +11,14 @@ public sealed partial class IndexSyncClient
     private readonly SemaphoreSlim _faceOutboxGate = new(1, 1);
     public bool UsesAccountSpace => accountMode;
 
+    public async Task ApplyManualCatalogChangeAsync(PicerDatabase database, ManualCatalogChange change,
+        CancellationToken cancellationToken = default) =>
+        await EnqueueFaceClassificationAsync(database, "catalog-edit", change with
+        {
+            ImageIds = change.ImageIds.Distinct().Order().ToArray(),
+            Tags = change.Tags?.OrderBy(tag => tag.Name, StringComparer.Ordinal).ToArray()
+        }, cancellationToken).ConfigureAwait(false);
+
     public async Task<FaceClassificationChangeResult> ClassifyFacesAsync(PicerDatabase database, FaceClassificationChange change,
         CancellationToken cancellationToken = default) =>
         await EnqueueFaceClassificationAsync(database, "classify",
@@ -74,6 +82,12 @@ public sealed partial class IndexSyncClient
                     if (entry.Id == requested) throw;
                     continue;
                 }
+                catch (InvalidOperationException exception) when (exception.Message == "catalog_mirror_identity_conflict")
+                {
+                    independent.CompleteFaceClassification(entry.Id, null, needsReview: true);
+                    if (entry.Id == requested) throw;
+                    continue;
+                }
                 independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
                 if (entry.Id == requested) return result;
             }
@@ -92,12 +106,15 @@ public sealed partial class IndexSyncClient
             using var independent = database.OpenIndependentConnection();
             if (independent.GetMirrorCheckpoint() is null)
                 throw new InvalidOperationException("请先刷新照片空间索引。");
-            using var response = await PostMirrorEditAsync("api/sync/v2/people/" + path, request, independent, cancellationToken, operationId, epoch)
+            var endpoint = path == "catalog-edit-durable" ? "api/sync/v2/catalog/edit-durable" : "api/sync/v2/people/" + path;
+            using var response = await PostMirrorEditAsync(endpoint, request, independent, cancellationToken, operationId, epoch)
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             var result = await response.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(Json, cancellationToken)
                 .ConfigureAwait(false) ?? throw new InvalidDataException("服务端未返回分类回执。");
-            await MergeMetadataAsync(independent, result.Edits, cancellationToken).ConfigureAwait(false);
+            if (path == "catalog-edit-durable")
+                await WriteDatabaseAsync(() => independent.ApplyManualCatalogReceipt(result), cancellationToken).ConfigureAwait(false);
+            else await MergeMetadataAsync(independent, result.Edits, cancellationToken).ConfigureAwait(false);
             return result;
         }
         finally { _metadataSyncGate.Release(); }

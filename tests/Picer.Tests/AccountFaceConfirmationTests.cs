@@ -101,7 +101,8 @@ public sealed class AccountFaceConfirmationTests
             async Task<HttpResponseMessage> PostClassificationAsync<T>(DeviceAccountClient client, string route, T data,
                 string? operationId = null)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, "api/sync/v2/people/" + route)
+                var endpoint = route.StartsWith("catalog/", StringComparison.Ordinal) ? route : "people/" + route;
+                using var request = new HttpRequestMessage(HttpMethod.Post, "api/sync/v2/" + endpoint)
                     { Content = JsonContent.Create(data) };
                 request.Headers.Add("X-Picer-Mirror-Epoch", epoch);
                 if (operationId is not null) request.Headers.Add("X-Picer-Face-Operation", operationId);
@@ -161,6 +162,26 @@ public sealed class AccountFaceConfirmationTests
             var reopened = await reader.SpaceClient.GetFromJsonAsync<GatewayPeopleBrowseSnapshot>(
                 "api/gateway/v1/people?view=summary&modelVersion=fixture-model", token);
             Assert.Equal(confirmed.Person.Id, Assert.Single(Assert.Single(reopened!.SuggestedGroups).Faces).ManualPersonId);
+
+            var catalogChange = new ManualCatalogChange("create-tag-album", "同步测试", [1]);
+            var catalogId = Guid.NewGuid().ToString("N");
+            using var catalogDenied = await PostClassificationAsync(reader, "catalog/edit-durable", catalogChange, catalogId);
+            Assert.Equal(HttpStatusCode.Forbidden, catalogDenied.StatusCode);
+            using var created = await PostClassificationAsync(editor, "catalog/edit-durable", catalogChange, catalogId);
+            created.EnsureSuccessStatusCode();
+            var catalog = await created.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            var tagId = Assert.Single(catalog!.Tags!).Id;
+            var albumId = Assert.Single(catalog.Albums!).Id;
+            using var catalogReplay = await PostClassificationAsync(editor, "catalog/edit-durable", catalogChange, catalogId);
+            var replayedCatalog = await catalogReplay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.Equal(tagId, Assert.Single(replayedCatalog!.Tags!).Id);
+            Assert.Equal(albumId, Assert.Single(replayedCatalog.Albums!).Id);
+            using (var database = new PicerDatabase(databasePath))
+            {
+                Assert.Equal(tagId, Assert.Single(Picer.Core.Search.SemanticEngine.GetImageTags(database, 1)).Id);
+                Assert.Equal(albumId, Assert.Single(Picer.Core.Search.SemanticEngine.GetAlbums(database)).Id);
+                Assert.Equal(1, Picer.Core.Search.SemanticEngine.GetAlbumImageCount(database, albumId));
+            }
         }
         finally
         {

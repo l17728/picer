@@ -1357,12 +1357,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
         var dialog = new EditPhotoTagsWindow(images.Length, snapshot) { Owner = Application.Current.MainWindow };
         if (dialog.ShowDialog() != true) return;
-        var changes = dialog.Items.Where(item => item.IsChecked.HasValue)
+        var changes = dialog.Items.Where(item => item.IsChecked.HasValue &&
+                (item.IsNew ? item.IsChecked == true : item.IsChecked != item.OriginalIsChecked))
             .Select(item => (item.Name, item.IsChecked.GetValueOrDefault())).ToArray();
         if (changes.Length == 0) return;
         try
         {
-            await UiWork.RunDatabaseAsync("Photo.SaveTags", () => SemanticEngine.ApplyPhotoTagChanges(_db, imageIds, changes));
+            if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true } sync)
+                await sync.ApplyManualCatalogChangeAsync(_db, new("photo-tags", null, imageIds,
+                    changes.Select(change => new ManualPhotoTagChange(change.Name, change.Item2)).ToArray()));
+            else await UiWork.RunDatabaseAsync("Photo.SaveTags", () => SemanticEngine.ApplyPhotoTagChanges(_db, imageIds, changes));
+        }
+        catch (Exception exception) when (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true }
+            && exception is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
+            StatusText = "照片标签尚未确认，请刷新查看提交状态";
+            return;
         }
         catch (Microsoft.Data.Sqlite.SqliteException exception)
         {
@@ -1370,13 +1381,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             StatusText = "照片标签保存失败，请刷新后重试";
             return;
         }
-        AppServices.QueueManualMetadataSync("照片标签提交");
+        if (!_services.ServiceMode || _services.SyncClient is not { UsesAccountSpace: true })
+            AppServices.QueueManualMetadataSync("照片标签提交");
         LoadTags();
         Semantic.LoadTags();
         await ApplySearchAndFilterAsync();
-        StatusText = _services.ServiceMode && _services.SyncClient is not null
-            ? $"已在本机更新 {images.Length} 张照片的标签，正在同步到照片空间"
-            : $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
+        StatusText = $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
     }
 
     partial void OnIsIndexingChanged(bool value) => CancelIndexCommand.NotifyCanExecuteChanged();

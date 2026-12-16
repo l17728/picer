@@ -11,7 +11,13 @@ public sealed record FaceClassificationState(long FaceId, string ModelVersion, s
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ConflictResolved = false);
 public sealed record FaceClassificationUndo(FaceClassificationState[] Before, FaceClassificationState[] After, int Changed);
 public sealed record FaceClassificationUndoRequest(string Token);
-public sealed record FaceClassificationChangeResult(int Changed, string? UndoToken, IReadOnlyList<MetadataEdit> Edits);
+public sealed record FaceClassificationChangeResult(int Changed, string? UndoToken, IReadOnlyList<MetadataEdit> Edits)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Picer.Core.Search.Tag>? Tags { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Picer.Core.Search.Album>? Albums { get; init; }
+}
 
 public sealed partial class PeopleService
 {

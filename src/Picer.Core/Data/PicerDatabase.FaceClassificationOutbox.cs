@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Picer.Core.People;
 
 namespace Picer.Core.Data;
 
@@ -91,7 +92,8 @@ public sealed partial class PicerDatabase
         using var command = Command("""
             SELECT undo_token FROM face_classification_outbox
             WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state='pending')
+            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state='pending'
+                AND route IN ('classify','undo-classification'))
             AND seq > COALESCE((SELECT MAX(seq) FROM face_classification_outbox
                 WHERE epoch=$epoch AND route='undo-classification' AND state IN ('saved','pending')),0)
             ORDER BY seq DESC LIMIT 1
@@ -104,7 +106,8 @@ public sealed partial class PicerDatabase
     {
         using var command = Command("""
             UPDATE face_classification_outbox SET state='canceled'
-            WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending'))
+            WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending')
+                AND route IN ('classify','undo-classification'))
               AND state='pending' AND attempted=0 AND route='classify'
             """);
         command.Parameters.AddWithValue("$epoch", epoch);
@@ -112,13 +115,50 @@ public sealed partial class PicerDatabase
     }
 
     public (int Pending, int Review) GetFaceClassificationQueueCounts()
+        => GetManualOperationQueueCounts(catalog: false);
+
+    public (int Pending, int Review) GetManualCatalogQueueCounts()
+        => GetManualOperationQueueCounts(catalog: true);
+
+    private (int Pending, int Review) GetManualOperationQueueCounts(bool catalog)
     {
         using var command = Command("""
             SELECT count(*) FILTER (WHERE state='pending'),count(*) FILTER (WHERE state='review')
             FROM face_classification_outbox
+            WHERE (route='catalog-edit')=$catalog
             """);
+        command.Parameters.AddWithValue("$catalog", catalog);
         using var reader = command.ExecuteReader();
         reader.Read();
         return (reader.GetInt32(0), reader.GetInt32(1));
+    }
+
+    public void ApplyManualCatalogReceipt(FaceClassificationChangeResult receipt)
+    {
+        using var transaction = BeginTransaction();
+        foreach (var tag in receipt.Tags ?? [])
+        {
+            CheckIdentity("SELECT id,name FROM tags WHERE id=$id OR name=$name", tag.Id, tag.Name);
+            UpsertMirroredTag(tag, transaction);
+        }
+        foreach (var album in receipt.Albums ?? [])
+        {
+            CheckIdentity("SELECT id,name FROM albums WHERE id=$id OR name=$name", album.Id, album.Name);
+            UpsertMirroredAlbum(album, transaction);
+        }
+        MergeMetadataEditsInTransaction(receipt.Edits, transaction, applyOnlyChangedFields: true);
+        transaction.Commit();
+
+        void CheckIdentity(string sql, long id, string name)
+        {
+            using var command = Command(sql);
+            command.Transaction = transaction;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$name", name);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                if (reader.GetInt64(0) != id || reader.GetString(1) != name)
+                    throw new InvalidOperationException("catalog_mirror_identity_conflict");
+        }
     }
 }

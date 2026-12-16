@@ -95,24 +95,39 @@ public static class SemanticEngine
         IReadOnlyCollection<(string Name, bool Assigned)> changes)
     {
         using var transaction = db.BeginTransaction();
+        ApplyPhotoTagChanges(db, imageIds, changes, transaction);
+        transaction.Commit();
+    }
+
+    public static IReadOnlyList<Tag> ApplyPhotoTagChanges(PicerDatabase db, IReadOnlyCollection<long> imageIds,
+        IReadOnlyCollection<(string Name, bool Assigned)> changes, SqliteTransaction transaction)
+    {
         var tags = GetTags(db, transaction);
+        var affected = new List<Tag>();
         foreach (var change in changes)
         {
-            var tag = tags.FirstOrDefault(existing => string.Equals(existing.Name, change.Name,
-                StringComparison.CurrentCultureIgnoreCase));
+            var tag = tags.FirstOrDefault(existing => string.Equals(existing.Name, change.Name, StringComparison.Ordinal));
+            if (tag is null)
+            {
+                var matches = tags.Where(existing => string.Equals(existing.Name, change.Name, StringComparison.OrdinalIgnoreCase))
+                    .Take(2).ToArray();
+                if (matches.Length > 1) throw new InvalidOperationException("catalog_tag_name_ambiguous");
+                tag = matches.FirstOrDefault();
+            }
             if (tag is null && change.Assigned)
             {
                 tag = AddTag(db, change.Name, transaction);
                 tags.Add(tag);
             }
             if (tag is null) continue;
+            affected.Add(tag);
             foreach (var id in imageIds)
             {
                 if (change.Assigned) AssignTag(db, id, tag.Id, transaction);
                 else RemoveTag(db, id, tag.Id, transaction);
             }
         }
-        transaction.Commit();
+        return affected;
     }
 
     public static List<Tag> GetImageTags(PicerDatabase db, long imageId)
@@ -284,6 +299,14 @@ public static class SemanticEngine
     public static (Tag Tag, Album Album) AddTagWithAlbum(PicerDatabase db, string name, IReadOnlyCollection<long> imageIds)
     {
         using var transaction = db.BeginTransaction();
+        var result = AddTagWithAlbum(db, name, imageIds, transaction);
+        transaction.Commit();
+        return result;
+    }
+
+    public static (Tag Tag, Album Album) AddTagWithAlbum(PicerDatabase db, string name,
+        IReadOnlyCollection<long> imageIds, SqliteTransaction transaction)
+    {
         name = name.Trim();
         var tag = FindTag(db, name, transaction) ?? AddTag(db, name, transaction);
         var album = FindAlbumByName(db, name, transaction) ?? AddAlbum(db, name, TagAlbumDescription, transaction: transaction);
@@ -292,7 +315,6 @@ public static class SemanticEngine
             AssignTag(db, imageId, tag.Id, transaction);
             AddToAlbum(db, album.Id, imageId, recordEdit: true, transaction);
         }
-        transaction.Commit();
         return (tag, album);
     }
 

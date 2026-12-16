@@ -1,10 +1,12 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net.Http;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Picer.Core.Data;
+using Picer.Core.Gateway;
 using Picer.Core.Logging;
 using Picer.Core.Search;
 using Picer.App.Infrastructure;
@@ -68,10 +70,14 @@ public partial class SemanticViewModel : ObservableObject
         await Application.Current.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
         try
         {
-        var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db, reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray()));
+        var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db, reader => (
+            Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray(),
+            Queue: reader.GetManualCatalogQueueCounts()));
         UpdateTags(snapshot.Tags);
         UpdateAlbums(snapshot.Albums);
             StatusText = $"已加载 {Tags.Count} 个标签、{Albums.Count} 个相册";
+            if (snapshot.Queue.Pending > 0 || snapshot.Queue.Review > 0)
+                StatusText += $" · 待提交 {snapshot.Queue.Pending} / 需复核 {snapshot.Queue.Review}";
         }
         catch
         {
@@ -159,10 +165,13 @@ public partial class SemanticViewModel : ObservableObject
         try
         {
             var snapshot = await UiWork.ReadSnapshotAsync("Semantic.Catalog", _db,
-                reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray()));
+                reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray(),
+                    Queue: reader.GetManualCatalogQueueCounts()));
             UpdateTags(snapshot.Tags);
             UpdateAlbums(snapshot.Albums);
             StatusText = $"已刷新 {Tags.Count} 个标签、{Albums.Count} 个相册";
+            if (snapshot.Queue.Pending > 0 || snapshot.Queue.Review > 0)
+                StatusText += $" · 待提交 {snapshot.Queue.Pending} / 需复核 {snapshot.Queue.Review}";
             AppLogger.Info($"GUI data timing; page=catalog; stage=refresh-completed; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
         }
         catch (Exception exception)
@@ -181,14 +190,12 @@ public partial class SemanticViewModel : ObservableObject
 
         try
         {
-            var name = NewTagName;
+            var name = NewTagName.Trim();
             var imageIds = _selectedImageIds.ToArray();
-            var (tag, album) = await UiWork.RunDatabaseAsync(() => SemanticEngine.AddTagWithAlbum(_db, name, imageIds));
-
-            if (Tags.All(item => item.Tag.Id != tag.Id)) Tags.Add(new TagItemViewModel(tag));
-            if (Albums.All(item => item.Album.Id != album.Id)) Albums.Add(new AlbumItemViewModel(album));
+            if (!await CommitCatalogAsync(new("create-tag-album", name, imageIds),
+                () => SemanticEngine.AddTagWithAlbum(_db, name, imageIds))) return;
             NewTagName = "";
-            StatusText = $"已为 {imageIds.Length} 张图片添加用户标签：{tag.Name}（同名相册已同步到“我的相册”）";
+            StatusText = $"已保存用户标签「{name}」及同名相册，关联 {imageIds.Length} 张图片";
             _changed?.Invoke();
         }
         catch (Exception ex) when (ex.Message.Contains("UNIQUE"))
@@ -205,12 +212,11 @@ public partial class SemanticViewModel : ObservableObject
             StatusText = "请输入相册名称";
             return;
         }
-        var album = await UiWork.RunDatabaseAsync(() => SemanticEngine.AddAlbum(_db, NewAlbumName));
-        var item = new AlbumItemViewModel(album);
-        Albums.Add(item);
-        SelectedAlbum = item;
+        var name = NewAlbumName.Trim();
+        if (!await CommitCatalogAsync(new("create-album", name, []), () => SemanticEngine.AddAlbum(_db, name))) return;
+        SelectedAlbum = Albums.LastOrDefault(item => item.Album.Name == name);
         NewAlbumName = "";
-        StatusText = $"已创建相册：{album.Name}";
+        StatusText = $"已保存相册「{name}」";
         _changed?.Invoke();
     }
 
@@ -304,14 +310,36 @@ public partial class SemanticViewModel : ObservableObject
 
     private async Task AcceptSuggestionAsync(long imageId, string tagName)
     {
-        var (tag, album) = await UiWork.RunDatabaseAsync(() =>
-            SemanticEngine.AddTagWithAlbum(_db, tagName, [imageId]));
-        if (tag is not null && Tags.All(item => item.Tag.Id != tag.Id)) Tags.Add(new TagItemViewModel(tag));
-        if (Albums.All(item => item.Album.Id != album.Id)) Albums.Add(new AlbumItemViewModel(album));
+        if (!await CommitCatalogAsync(new("create-tag-album", tagName, [imageId]),
+            () => SemanticEngine.AddTagWithAlbum(_db, tagName, [imageId]))) return;
 
         StatusText = $"已接受建议并标记: {tagName}";
         RemoveSuggestion(imageId, tagName);
         _changed?.Invoke();
+    }
+
+    private async Task<bool> CommitCatalogAsync(ManualCatalogChange change, Action saveLocally)
+    {
+        if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true } sync)
+        {
+            try
+            {
+                StatusText = "正在提交标签和相册…";
+                await sync.ApplyManualCatalogChangeAsync(_db, change);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
+                StatusText = "标签和相册尚未确认，请刷新查看提交状态";
+                return false;
+            }
+        }
+        else await UiWork.RunDatabaseAsync("Semantic.SaveCatalog", saveLocally);
+        var snapshot = await UiWork.ReadSnapshotAsync("Semantic.SaveCatalog.Readback", _db,
+            reader => (Tags: SemanticEngine.GetTags(reader).ToArray(), Albums: SemanticEngine.GetAlbums(reader).ToArray()));
+        UpdateTags(snapshot.Tags);
+        UpdateAlbums(snapshot.Albums);
+        return true;
     }
 
     private async Task RejectSuggestionAsync(long imageId, string tagName)

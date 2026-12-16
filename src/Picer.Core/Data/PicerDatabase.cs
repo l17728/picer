@@ -2102,16 +2102,18 @@ public sealed partial class PicerDatabase : IDisposable
         transaction.Commit();
     }
 
-    public void UpsertMirroredTag(Tag tag)
+    public void UpsertMirroredTag(Tag tag, SqliteTransaction? transaction = null)
     {
         using var cmd = Command("INSERT INTO tags(id,name,created_utc) VALUES($id,$name,$created) ON CONFLICT(id) DO UPDATE SET name=excluded.name,created_utc=excluded.created_utc WHERE tags.name IS NOT excluded.name OR tags.created_utc IS NOT excluded.created_utc");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$id", tag.Id); cmd.Parameters.AddWithValue("$name", tag.Name);
         cmd.Parameters.AddWithValue("$created", tag.CreatedUtc.ToUniversalTime().ToString("o")); cmd.ExecuteNonQuery();
     }
 
-    public void UpsertMirroredAlbum(Album album)
+    public void UpsertMirroredAlbum(Album album, SqliteTransaction? transaction = null)
     {
         using var cmd = Command("INSERT INTO albums(id,name,creator_id,created_utc,description) VALUES($id,$name,$creator,$created,$description) ON CONFLICT(id) DO UPDATE SET name=excluded.name,creator_id=excluded.creator_id,created_utc=excluded.created_utc,description=excluded.description WHERE albums.name IS NOT excluded.name OR albums.creator_id IS NOT excluded.creator_id OR albums.created_utc IS NOT excluded.created_utc OR albums.description IS NOT excluded.description");
+        cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$id", album.Id); cmd.Parameters.AddWithValue("$name", album.Name);
         cmd.Parameters.AddWithValue("$creator", (object?)album.CreatorId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$created", album.CreatedUtc.ToUniversalTime().ToString("o"));

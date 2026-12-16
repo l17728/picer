@@ -199,6 +199,7 @@ public static class AccountServiceHost
                 or "/api/sync/v2/people/confirm-new"
                 or "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification"
                 or "/api/sync/v2/people/classify-durable" or "/api/sync/v2/people/undo-classification-durable"
+                or "/api/sync/v2/catalog/edit-durable"
                 or "/api/sync/v2/descriptions"
                 or "/api/sync/v2/descriptions/batch"
                 or "/api/sync/v2/classification-results" or "/api/sync/v2/classification-results/read"

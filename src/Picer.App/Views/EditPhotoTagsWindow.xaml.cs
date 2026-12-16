@@ -38,5 +38,6 @@ public partial class PhotoTagEditItem(Tag tag, bool? isChecked) : ObservableObje
     public Tag Tag { get; } = tag;
     public string Name => Tag.Name;
     public bool IsNew { get; set; }
+    public bool? OriginalIsChecked { get; } = isChecked;
     [ObservableProperty] private bool? _isChecked = isChecked;
 }

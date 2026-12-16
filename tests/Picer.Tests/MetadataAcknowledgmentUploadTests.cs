@@ -9,6 +9,20 @@ namespace Picer.Tests;
 public sealed class MetadataAcknowledgmentUploadTests
 {
     [Fact]
+    public void CatalogReceiptWithConflictingMirrorIdDoesNotOverwriteLocalCatalog()
+    {
+        using var db = new PicerDatabase(":memory:");
+        db.UpsertMirroredTag(new Picer.Core.Search.Tag { Id = 7, Name = "legacy-local", CreatedUtc = DateTime.UtcNow });
+        var result = new FaceClassificationChangeResult(0, null, [])
+        {
+            Tags = [new Picer.Core.Search.Tag { Id = 7, Name = "space-tag", CreatedUtc = DateTime.UtcNow }]
+        };
+
+        Assert.Throws<InvalidOperationException>(() => db.ApplyManualCatalogReceipt(result));
+        Assert.Equal("legacy-local", Assert.Single(Picer.Core.Search.SemanticEngine.GetTags(db)).Name);
+    }
+
+    [Fact]
     public async Task FaceClassificationRestartResendsUnacknowledgedOperationWithSameId()
     {
         var root = Path.Combine(Path.GetTempPath(), "face-outbox-" + Guid.NewGuid().ToString("N"));
