@@ -11,3 +11,9 @@ Windows x64 Release 正式构建路径为 `G:/picer/artifacts/video-face-async-2
 正式构建来自隔离工作树提交 `c91ae25`，应用 DLL 的 SHA-256 为 `B46696BBB6D5CDFFCC301A57DC1CAE0C5F4A4CC75CD0FDF56E18809CE38756C4`，随附上一正式版本的运行时资源。新增防护保留目录刷新时当前视频的详情状态。
 
 26 项核心回归和 16 项视频详情桌面回归通过。延迟回执测试验证本机日志和卡片先于回执生效。正式 GUI 已验证主窗口响应及开始菜单入口。生产数据未用于改标试验，IndexService 继续使用已有同步接口。
+
+## 启动恢复补充
+
+24 项恢复、照片人物和视频详情桌面回归通过。测试覆盖导入前中断、回执尚未应用、照片和视频人脸的未确认元数据，以及检查点建立后继续重试。
+
+正式 GUI 来自隔离构建提交 `000192a`，路径为 `G:/picer/artifacts/face-startup-recovery-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `D77F7C3EB732B190BC6FF6ADE3B55525170B7AE0EE2DFF66B05BD5EABADF7B83`。开始菜单已切换，现有 IndexService 无需升级。
