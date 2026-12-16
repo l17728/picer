@@ -86,8 +86,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
                     faceReviews.GetValueOrDefault(video.Id) ?? new VideoFaceReviewSummary(0, 0, 0, 0, null))).ToArray();
         }, cancellation.Token);
         cancellation.Token.ThrowIfCancellationRequested();
-        ApplyCatalog(rows);
-        StatusText = string.IsNullOrWhiteSpace(query) ? $"共 {Videos.Count} 个视频" : $"视频搜索命中 {Videos.Count} 个";
+        ApplyCatalog(rows, string.IsNullOrWhiteSpace(query) ? $"共 {rows.Length} 个视频" : $"视频搜索命中 {rows.Length} 个");
         AppLogger.Info($"Video catalog loaded: count={Videos.Count}; remote={remoteMode}; elapsedMs={started.ElapsedMilliseconds}");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -113,9 +112,10 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         await _selectedVideoLoad;
     }
 
-    private void ApplyCatalog(IReadOnlyList<VideoItemViewModel> rows)
+    private void ApplyCatalog(IReadOnlyList<VideoItemViewModel> rows, string catalogStatus)
     {
-        var selectedId = SelectedVideo?.Record.Id;
+        var selected = SelectedVideo;
+        var selectedId = selected?.Record.Id;
         var existing = Videos.ToDictionary(video => video.Record.Id);
         var incoming = rows.Select(video => video.Record.Id).ToHashSet();
         for (var index = Videos.Count - 1; index >= 0; index--)
@@ -134,7 +134,9 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             if (current.Record != row.Record || current.KeyframeCount != row.KeyframeCount || current.FaceReview != row.FaceReview)
                 Videos[index] = row;
         }
-        SelectedVideo = selectedId is { } id ? Videos.FirstOrDefault(video => video.Record.Id == id) : null;
+        var nextSelection = selectedId is { } id ? Videos.FirstOrDefault(video => video.Record.Id == id) : null;
+        if (nextSelection is null || !ReferenceEquals(selected, nextSelection)) StatusText = catalogStatus;
+        SelectedVideo = nextSelection;
     }
 
     [RelayCommand(CanExecute = nameof(CanStartOperation))]
@@ -362,8 +364,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         cancellationToken.ThrowIfCancellationRequested();
         ApplyCatalog(rows.Select(video => new VideoItemViewModel(video,
             keyframeCounts.GetValueOrDefault(video.Id), faceReviews.GetValueOrDefault(video.Id) ??
-                new VideoFaceReviewSummary(0, 0, 0, 0, video.PersonAnalysisStatus))).ToArray());
-        StatusText = string.IsNullOrWhiteSpace(query) ? $"共 {Videos.Count} 个视频（来自索引服务）" : $"索引服务搜索命中 {Videos.Count} 个视频";
+                new VideoFaceReviewSummary(0, 0, 0, 0, video.PersonAnalysisStatus))).ToArray(),
+            string.IsNullOrWhiteSpace(query) ? $"共 {rows.Count} 个视频（来自索引服务）" : $"索引服务搜索命中 {rows.Count} 个视频");
         AppLogger.Info($"Video catalog loaded from IndexService: count={Videos.Count}; elapsedMs={started.ElapsedMilliseconds}");
     }
 
