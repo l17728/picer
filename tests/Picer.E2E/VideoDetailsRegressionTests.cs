@@ -1,7 +1,11 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Windows.Threading;
 using Picer.App.ViewModels;
 using Picer.Core.Data;
+using Picer.Core.Gateway;
 using Picer.Core.People;
 using Picer.Core.Video;
 using Xunit.Abstractions;
@@ -19,8 +23,10 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
         output.WriteLine($"数据库准备耗时：{timer.ElapsedMilliseconds} ms");
     }
 
-    [Fact]
-    public void ClearVideoAssignmentReturnsTheSelectedFaceToUnassignedAndQueuesSync()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClearVideoAssignmentReturnsTheSelectedFaceToUnassignedAndQueuesSync(bool remote)
     {
         var root=Path.Combine(Path.GetTempPath(),"picer-video-unassign-"+Guid.NewGuid().ToString("N"));
         PrepareDatabase(Path.Combine(root, "picer.db"));
@@ -44,16 +50,36 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
                     });
                     var timeline=new VideoFaceTimelineService(database,new ExistingVideoFacesAnalyzer(),new Picer.Core.Vision.VisionAnalysisRepository(database));
                     var queued=0;
-                    var services=new Picer.App.ClientServices { Db=database,Videos=repository,PublishChanges=_=>queued++ };
+                    var handler = new DelayedVideoReviewAck();
+                    using var sync = remote ? new IndexSyncClient(new HttpClient(handler)
+                        { BaseAddress = new Uri("https://fixture.invalid/") }, accountMode: true) : null;
+                    if (remote) database.SaveMirrorCheckpoint(new("video-review", 0, 0));
+                    var services=new Picer.App.ClientServices { Db=database,Videos=repository,PublishChanges=_=>queued++,
+                        ServiceMode=remote, SyncClient=sync };
                     var model=new VideoViewModel(repository,new VideoIndexService(database,repository),null,
                         faceTimeline:timeline,peopleService:new PeopleService(database),services:services);
                     await model.LoadAsync();model.SelectedVideo=Assert.Single(model.Videos);
                     await WaitUntilAsync(()=>model.VideoFaces.Count==1);
-                    model.SelectedVideoFace=Assert.Single(model.VideoFaces);
-                    await model.ClearVideoFaceAssignmentCommand.ExecuteAsync(null);
-                    Assert.Null(Assert.Single(database.GetAllMirroredVideoFaces()).AssignedPersonId);
-                    Assert.Equal("unassigned",PicerDatabase.ParseFaceManualState(database.GetMetadataEdits().Single(edit=>edit.Kind=="video-face-state").Value).State);
-                    Assert.Contains("移回待分类",model.StatusText);Assert.True(queued>0);
+                    var card=Assert.Single(model.VideoFaces);
+                    model.SelectedVideoFace=card;
+                    try
+                    {
+                        await model.ClearVideoFaceAssignmentCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(5));
+                        Assert.Same(card, Assert.Single(model.VideoFaces));
+                        Assert.Null(card.Record.AssignedPersonId);
+                        Assert.Null(Assert.Single(database.GetAllMirroredVideoFaces()).AssignedPersonId);
+                        Assert.Equal("unassigned",PicerDatabase.ParseFaceManualState(database.GetMetadataEdits().Single(edit=>edit.Kind=="video-face-state").Value).State);
+                        Assert.Contains("移回待分类",model.StatusText);
+                        if (remote)
+                        {
+                            await handler.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                            Assert.Single(database.GetPendingMetadataEdits());
+                        }
+                        else Assert.True(queued>0);
+                    }
+                    finally { handler.Release.TrySetResult(); }
+                    if (remote)
+                        await WaitUntilAsync(() => !model.StatusText.Contains("后台正在同步", StringComparison.Ordinal));
                 }
                 catch(Exception exception) { failure=exception; }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
@@ -63,6 +89,20 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
         thread.SetApartmentState(ApartmentState.STA);thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)),"视频人物撤回命令测试超时");
         try { Assert.Null(failure); } finally { if(Directory.Exists(root)) Directory.Delete(root,true); }
+    }
+
+    private sealed class DelayedVideoReviewAck : HttpMessageHandler
+    {
+        public TaskCompletionSource Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requested.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            var edits = await request.Content!.ReadFromJsonAsync<MetadataEdit[]>(cancellationToken: cancellationToken);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(edits!.Select(edit => edit with { ServerVersion = 1 })) };
+        }
     }
 
     private sealed class ExistingVideoFacesAnalyzer : Picer.Core.Vision.IImageFaceAnalyzer
