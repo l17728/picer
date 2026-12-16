@@ -19,3 +19,8 @@ Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/g
 - 生产 IndexService 已部署 `1b129f7`，部署编号为 `20261216T121754824Z`。正式 Linux 单文件为 `G:/picer/artifacts/face-naming-production-20261216/20261216T121754824Z/publish/Picer.IndexService`，SHA-256 为 `51c59f2f552ccbff03b1ec822d48cd8103f5dfe00853e1e7b5e70a15faf58222`。数据库停写备份位于 `/opt/picer-index.backup-20261216T121754824Z`。
 - 生产接口以不存在的人脸探测，返回预期冲突。成功创建、重放和撤销使用隔离数据验证。
 - 正式 GUI 已从新构建路径启动，主窗口可响应，开始菜单入口已切换。原分类作业已继续运行，仍为四路并发且不限制调用次数。
+
+## 照片人脸后台回执更新
+
+- 18 项照片人物焦点与视频详情桌面回归通过。照片专项模拟首次请求暂时失败，随后后台重试收到冲突回执，验证界面自动解除隐藏并提示复核。
+- 正式 GUI 来自隔离构建提交 `aa9bbfd`，路径为 `G:/picer/artifacts/photo-face-replay-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `C2FE183DD02898B01BF26B04DAEB1389C45D97DACE15AA230D030A2303A12724`。主窗口和开始菜单入口已核对。继续使用现有 IndexService 接口。
