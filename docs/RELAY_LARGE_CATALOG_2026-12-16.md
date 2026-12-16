@@ -14,3 +14,11 @@
 | IndexService 核心程序集 | `G:\picer\artifacts\relay-large-catalog-20261216\index\Picer.Core.dll` | `F61E7A461CEAB44D47F4E2FA4B448DC80E49626F01923B30D6753BCD771EBC7E` |
 
 规模用例由 `PICER_RELAY_LARGE_CATALOG_TEST=1` 启用，执行 `PairedLocalServiceConnectorMaintainsHeartbeatAndShutsDownCleanly`。本轮候选尚未部署生产。
+
+## 生产公网整库数据面验收
+
+经用户授权，将本机已授权来源的 8,603 张照片、529 段视频登记到既有生产 Relay 来源。登记前逐条核对本机文件大小和修改时间，缺失及变化均为 0。目标索引 SQLite 在线备份为 `G:\picer\artifacts\relay-full-production-20261216\relay-before.db`，通过 `quick_check`。先用同步接口登记，再使用索引项目的事务批量写入方法完成整库登记，复用已登记路径的 ID。
+
+公网 Relay 共读出 16 个目录。照片 44 页、视频 3 页，路径集合分别与授权索引完全一致。目录枚举 3.08 秒，照片首批 4.11 秒，遍历全部照片 73.00 秒、全部视频 6.74 秒，两次关键词查询合计 2.34 秒。经限定两份文件的临时读取代理，抽样原图 SHA-256 和视频在 160 KiB 偏移处的 128 KiB 均与本机文件一致，合计用时 19.15 秒。临时代理随探针结束退出。
+
+正式 GUI 通过设备选择、目录和照片列表加载、搜索 `DXXT7429`、只读操作隔离及返回原图库。索引目录可持续浏览，抽样原件验证使用临时读取代理。本机 Relay 来源尚未接入常驻原件读取代理。
