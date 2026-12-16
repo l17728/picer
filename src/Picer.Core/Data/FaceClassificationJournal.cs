@@ -53,27 +53,42 @@ internal sealed class FaceClassificationJournal(string directory)
 
     public string? Claim(string path)
     {
-        if (Path.GetExtension(path) == ".sending") return path;
-        var claimed = Path.ChangeExtension(path, ".sending");
-        try
+        lock (WriteGate)
         {
-            File.Move(path, claimed);
-            return claimed;
+            if (Path.GetExtension(path) == ".sending") return path;
+            var claimed = Path.ChangeExtension(path, ".sending");
+            try
+            {
+                File.Move(path, claimed);
+                return claimed;
+            }
+            catch (FileNotFoundException) { return null; }
         }
-        catch (FileNotFoundException) { return null; }
     }
 
-    public bool CancelLast(string epoch)
+    // Null means the journal has no matching photo operation, so the caller
+    // may look in the database. False means the newest entry is being claimed.
+    public bool? CancelLastPhotoClassification(string epoch)
     {
         lock (WriteGate)
         {
-            var last = Read().LastOrDefault(item => item.Entry.Epoch == epoch && item.Entry.Change.Action != "create_video_person");
-            if (last.Path is null || Path.GetExtension(last.Path) != ".json") return false;
+            var last = Read().LastOrDefault(item => IsPhotoClassification(item.Entry, epoch));
+            if (last.Path is null) return null;
+            if (Path.GetExtension(last.Path) != ".json") return false;
             try { File.Move(last.Path, Path.ChangeExtension(last.Path, ".cancelled")); }
             catch (FileNotFoundException) { return false; }
             return true;
         }
     }
+
+    public bool HasPhotoClassifications(string epoch)
+    {
+        lock (WriteGate)
+            return Read().Any(item => IsPhotoClassification(item.Entry, epoch));
+    }
+
+    private static bool IsPhotoClassification(StagedFaceClassification entry, string epoch) =>
+        entry.Epoch == epoch && entry.Change.Action != "create_video_person";
 
     private static bool IsEntry(string path)
     {

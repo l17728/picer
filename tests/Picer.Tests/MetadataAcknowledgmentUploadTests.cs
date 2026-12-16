@@ -8,6 +8,54 @@ namespace Picer.Tests;
 
 public sealed class MetadataAcknowledgmentUploadTests
 {
+    [Fact]
+    public void ClaimedPhotoDecisionPreventsUndoFromCancelingAnOlderDecision()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-undo-order-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "mirror.db");
+        try
+        {
+            using var database = new PicerDatabase(path);
+            const string epoch = "photo-epoch";
+            var previous = database.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch,
+                "classify", """{"faceIds":[1],"action":"ignore"}""");
+            var latest = database.StageFaceClassification(epoch, new([2], "ignore"));
+            var journal = Assert.Single(Directory.EnumerateFiles(path + ".face-journal", "*.json"));
+            File.Move(journal, Path.ChangeExtension(journal, ".sending"));
+
+            Assert.False(database.CancelLastUnsentFaceClassification(epoch));
+            Assert.Equal("pending", database.GetFaceClassificationState(previous));
+
+            database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
+            Assert.True(database.CancelLastUnsentFaceClassification(epoch));
+            Assert.Equal("canceled", database.GetFaceClassificationState(latest));
+            Assert.Equal("pending", database.GetFaceClassificationState(previous));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void PendingVideoNamingDoesNotBlockAnAcknowledgedPhotoUndo()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-undo-video-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var database = new PicerDatabase(Path.Combine(root, "mirror.db"));
+            const string epoch = "photo-epoch";
+            var saved = database.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch,
+                "classify", """{"faceIds":[1],"action":"ignore"}""");
+            database.CompleteFaceClassification(saved, "photo-undo", needsReview: false, changed: 1);
+            var video = database.StageFaceClassification(epoch, new([1], "create_video_person", NewPersonName: "测试人物"));
+
+            Assert.False(database.CancelLastUnsentFaceClassification(epoch));
+            Assert.Equal("pending", database.GetFaceClassificationState(video));
+            Assert.Equal("photo-undo", database.GetLastFaceClassificationUndo(epoch));
+            database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
+            Assert.Equal("photo-undo", database.GetLastFaceClassificationUndo(epoch));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     [Theory]
     [InlineData("ignore", null)]
     [InlineData("move", 17L)]

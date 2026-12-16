@@ -193,7 +193,7 @@ public sealed partial class PicerDatabase
 
     public string? GetLastFaceClassificationUndo(string epoch)
     {
-        if (HasStagedFaceClassifications()) return null;
+        if (!_isInMemory && FaceJournal.HasPhotoClassifications(epoch)) return null;
         using var command = Command("""
             SELECT undo_token FROM face_classification_outbox
             WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
@@ -209,7 +209,8 @@ public sealed partial class PicerDatabase
 
     public bool CancelLastUnsentFaceClassification(string epoch)
     {
-        if (!_isInMemory && FaceJournal.CancelLast(epoch)) return true;
+        if (!_isInMemory && FaceJournal.CancelLastPhotoClassification(epoch) is { } journalResult)
+            return journalResult;
         using var command = Command("""
             UPDATE face_classification_outbox SET state='canceled'
             WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending','received')
