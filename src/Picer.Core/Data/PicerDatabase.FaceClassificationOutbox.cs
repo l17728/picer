@@ -195,13 +195,16 @@ public sealed partial class PicerDatabase
     {
         if (!_isInMemory && FaceJournal.HasPhotoClassifications(epoch)) return null;
         using var command = Command("""
-            SELECT undo_token FROM face_classification_outbox
-            WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
+            SELECT original.undo_token FROM face_classification_outbox original
+            WHERE original.epoch=$epoch AND original.route='classify'
+                AND original.state='saved' AND original.undo_token IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('pending','received')
                 AND route IN ('classify','undo-classification'))
-            AND seq > COALESCE((SELECT MAX(seq) FROM face_classification_outbox
-                WHERE epoch=$epoch AND route='undo-classification' AND state IN ('saved','pending')),0)
-            ORDER BY seq DESC LIMIT 1
+            AND NOT EXISTS(SELECT 1 FROM face_classification_outbox undo
+                WHERE undo.epoch=original.epoch AND undo.route='undo-classification'
+                    AND undo.state IN ('saved','review')
+                    AND json_extract(undo.payload,'$.token')=original.undo_token)
+            ORDER BY original.seq DESC LIMIT 1
             """);
         command.Parameters.AddWithValue("$epoch", epoch);
         return command.ExecuteScalar() as string;

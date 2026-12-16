@@ -10,6 +10,8 @@ IndexService 在同一事务中创建人物、更新人脸归属并写入操作�
 
 Ctrl+Z 遇到最新照片操作正在从独立日志导入时，会等待该操作的结果。视频新建人物的待同步日志独立于照片撤销判断。
 
+账户图库可连续按 Ctrl+Z 按顺序撤销仍可用的照片归类。每次回执只影响对应的原操作。归属已发生变化时，服务端原有的版本校验会拦住撤销并提示复核。
+
 Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/gui/Picer.App.exe`。
 
 - Windows x64 Release DLL SHA-256 为 71F8F37CB88A1CD7222B084A78C5E80E66BF1459A225D8DEC6BC51C6B994A626。

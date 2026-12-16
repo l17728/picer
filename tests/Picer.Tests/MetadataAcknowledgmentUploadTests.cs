@@ -9,6 +9,36 @@ namespace Picer.Tests;
 public sealed class MetadataAcknowledgmentUploadTests
 {
     [Fact]
+    public void UndoSelectsEarlierAcknowledgedDecisionsAfterACompletedOrConflictedUndo()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "face-multiple-undo-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var database = new PicerDatabase(Path.Combine(root, "mirror.db"));
+            const string epoch = "epoch";
+            for (var face = 1; face <= 3; face++)
+            {
+                var change = database.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch, "classify",
+                    $$"""{"faceIds":[{{face}}],"action":"ignore"}""");
+                database.CompleteFaceClassification(change, "undo-" + face, needsReview: false, changed: 1);
+            }
+
+            Assert.Equal("undo-3", database.GetLastFaceClassificationUndo(epoch));
+            var undo = database.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch, "undo-classification",
+                """{"token":"undo-3"}""");
+            Assert.Null(database.GetLastFaceClassificationUndo(epoch));
+            database.CompleteFaceClassification(undo, null, needsReview: false);
+            Assert.Equal("undo-2", database.GetLastFaceClassificationUndo(epoch));
+
+            var conflict = database.EnqueueFaceClassification(Guid.NewGuid().ToString("N"), epoch, "undo-classification",
+                """{"token":"undo-2"}""");
+            database.CompleteFaceClassification(conflict, null, needsReview: true);
+            Assert.Equal("undo-1", database.GetLastFaceClassificationUndo(epoch));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void ClaimedPhotoDecisionPreventsUndoFromCancelingAnOlderDecision()
     {
         var root = Path.Combine(Path.GetTempPath(), "face-undo-order-" + Guid.NewGuid().ToString("N"));
@@ -99,7 +129,7 @@ public sealed class MetadataAcknowledgmentUploadTests
                 Assert.Equal("pending", database.GetFaceClassificationState(id));
                 database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
                 Assert.True(database.MarkFaceClassificationAttempted(id));
-                database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, "undo", [])
+                database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, video ? null : "undo", [])
                 {
                     Person = action is "create_person" or "create_video_person" ? new(17, "待同步人物", "", ["待同步人物"]) : null
                 });
@@ -113,7 +143,7 @@ public sealed class MetadataAcknowledgmentUploadTests
             Assert.Null(restarted.NextFaceClassification());
             Assert.Empty(restarted.GetQueuedFaceRemovalIds());
             Assert.Empty(restarted.GetQueuedVideoPersonFaceIds());
-            Assert.Equal("undo", restarted.GetLastFaceClassificationUndo("epoch"));
+            Assert.Equal(action == "create_video_person" ? null : "undo", restarted.GetLastFaceClassificationUndo("epoch"));
             if (action is "create_person" or "create_video_person")
                 Assert.Equal("待同步人物", new PeopleService(restarted).Get(17)?.DisplayName);
         }

@@ -2509,6 +2509,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 return;
             }
         }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+        {
+            StatusText = "这条人脸分类已变化，无法撤销，请复核当前归属";
+            return;
+        }
         catch (Exception exception)
         {
             if (_services.ServiceMode) AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
