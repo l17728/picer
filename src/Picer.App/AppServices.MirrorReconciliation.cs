@@ -12,6 +12,14 @@ public static partial class AppServices
     private static Task? _mirrorReconciliationWorker;
     private static string MirrorReconciliationMarkerPath => Path.Combine(AppPaths.DataRoot, "remote-mirror-reconciliation.pending");
 
+    public static void QueueManualMetadataSync(string reason)
+    {
+        if (ServiceMode && SyncClient is { UsesAccountSpace: true })
+            QueueRemoteMirrorReconciliation("manual metadata committed");
+        else
+            QueueImmediateRemoteSync(reason);
+    }
+
     /// <summary>
     /// Persist a dirty marker and keep reconciling the optional local mirror until a complete
     /// server pull/pending-write push succeeds. The server remains authoritative in service mode.
@@ -36,7 +44,8 @@ public static partial class AppServices
         if (Interlocked.CompareExchange(ref _mirrorReconciliationWorkerRunning, 1, 0) == 0)
             _mirrorReconciliationWorker = Task.Run(RunRemoteMirrorReconciliationAsync);
         var reasonCode = reason is "remote mirror sync failed" or "startup pending marker" or
-            "cold start mirror timeout" or "cold start mirror failure" or "remote face analysis mirror lagging"
+            "cold start mirror timeout" or "cold start mirror failure" or "remote face analysis mirror lagging" or
+            "manual metadata committed"
             ? reason : "unspecified";
         AppLogger.Info($"Remote mirror reconciliation queued; reason={reasonCode}");
     }
@@ -44,15 +53,24 @@ public static partial class AppServices
     /// <summary>Resume a previously persisted reconciliation after GUI startup.</summary>
     public static void ResumeRemoteMirrorReconciliation()
     {
-        if (ServiceMode && (File.Exists(MirrorReconciliationMarkerPath) || HasPendingFaceClassification()))
+        if (!ServiceMode) return;
+        var pending = GetPendingManualEdits();
+        if (pending.Descriptions) QueueDescriptionSync();
+        if (pending.Metadata || File.Exists(MirrorReconciliationMarkerPath))
             QueueRemoteMirrorReconciliation("startup pending marker");
     }
 
-    private static bool HasPendingFaceClassification()
+    private static (bool Descriptions, bool Metadata) GetPendingManualEdits()
     {
-        if (SyncClient is not { UsesAccountSpace: true }) return false;
+        if (SyncClient is not { UsesAccountSpace: true }) return default;
         using var connection = Db.OpenIndependentConnection();
-        return connection.NextFaceClassification() is not null;
+        using var query = connection.Command("""
+            SELECT EXISTS(SELECT 1 FROM description_outbox WHERE acknowledged=0),
+                   EXISTS(SELECT 1 FROM face_classification_outbox WHERE state='pending')
+                   OR EXISTS(SELECT 1 FROM metadata_edits WHERE server_version=0 AND kind IN ('person','tag-link','album-link'))
+            """);
+        using var reader = query.ExecuteReader();
+        return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1)) : default;
     }
 
     private static async Task RunRemoteMirrorReconciliationAsync()

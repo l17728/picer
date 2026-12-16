@@ -292,7 +292,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             AppLogger.Warn("标签与相册刷新待重试，错误类型=" + exception.GetType().Name);
             if (_services.ServiceMode)
             {
-                _services.QueueImmediateRemoteSync("重试标签与相册同步");
+                AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
             }
         }
     }
@@ -1291,22 +1291,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     () => new CloudVisionRepository(_db).SaveManualDescription(photo, text, names), token))
                 { Owner = Application.Current.MainWindow };
             if (editor.ShowDialog() != true) return;
-            _services.QueueImmediateRemoteSync("照片描述与人物编辑");
-            if (SelectedImage?.Record.Id == photo.Id)
-                await UpdateSelectedPhotoContextAsync(photo);
-            StatusText = "照片描述与人物已保存";
-            if (_services.ServiceMode && _services.SyncClient is { } sync)
-            {
-                try { await sync.PushDescriptionsAsync(_db); }
-                catch (Exception)
-                {
-                    StatusText = "照片描述已保存在本机，正在等待照片空间同步";
-                }
-            }
         }
         catch (Exception)
         {
             StatusText = "无法打开照片描述编辑窗口";
+            return;
+        }
+        AppServices.QueueDescriptionSync();
+        StatusText = _services.ServiceMode && _services.SyncClient is not null
+            ? "照片描述与人物已保存在本机，正在同步到照片空间"
+            : "照片描述与人物已保存";
+        if (SelectedImage?.Record.Id == photo.Id)
+        {
+            try { await UpdateSelectedPhotoContextAsync(photo); }
+            catch (Exception exception) { AppLogger.Warn($"Photo description view refresh deferred; errorType={exception.GetType().Name}"); }
         }
     }
 
@@ -1359,31 +1357,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
         var dialog = new EditPhotoTagsWindow(images.Length, snapshot) { Owner = Application.Current.MainWindow };
         if (dialog.ShowDialog() != true) return;
-        await UiWork.RunDatabaseAsync(() =>
+        var changes = dialog.Items.Where(item => item.IsChecked.HasValue)
+            .Select(item => (item.Name, item.IsChecked.GetValueOrDefault())).ToArray();
+        if (changes.Length == 0) return;
+        try
         {
-            var known = SemanticEngine.GetTags(_db);
-            foreach (var item in dialog.Items.Where(item => item.IsChecked is not null))
-            {
-                var tag = known.FirstOrDefault(existing => string.Equals(existing.Name, item.Name,
-                    StringComparison.CurrentCultureIgnoreCase));
-                if (tag is null && item.IsChecked == true)
-                {
-                    tag = SemanticEngine.AddTag(_db, item.Name);
-                    known.Add(tag);
-                }
-                if (tag is null) continue;
-                foreach (var imageId in imageIds)
-                {
-                    if (item.IsChecked == true) SemanticEngine.AssignTag(_db, imageId, tag.Id);
-                    else SemanticEngine.RemoveTag(_db, imageId, tag.Id);
-                }
-            }
-        });
+            await UiWork.RunDatabaseAsync("Photo.SaveTags", () => SemanticEngine.ApplyPhotoTagChanges(_db, imageIds, changes));
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException exception)
+        {
+            AppLogger.Warn($"Photo tag batch could not be saved; sqliteCode={exception.SqliteErrorCode}");
+            StatusText = "照片标签保存失败，请刷新后重试";
+            return;
+        }
+        AppServices.QueueManualMetadataSync("照片标签提交");
         LoadTags();
         Semantic.LoadTags();
         await ApplySearchAndFilterAsync();
-        StatusText = $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
-        _services.QueueImmediateRemoteSync("照片标签提交");
+        StatusText = _services.ServiceMode && _services.SyncClient is not null
+            ? $"已在本机更新 {images.Length} 张照片的标签，正在同步到照片空间"
+            : $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
     }
 
     partial void OnIsIndexingChanged(bool value) => CancelIndexCommand.NotifyCanExecuteChanged();

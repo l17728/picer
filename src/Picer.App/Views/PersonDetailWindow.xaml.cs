@@ -69,7 +69,7 @@ public partial class PersonDetailWindow : Window
 
     private void QueuePersonChanges()
     {
-        if (ReferenceEquals(_database, AppServices.Db)) AppServices.QueueImmediateRemoteSync("人物元数据提交");
+        if (ReferenceEquals(_database, AppServices.Db)) AppServices.QueueManualMetadataSync("人物元数据提交");
     }
 
     private async void Rename_Click(object sender, RoutedEventArgs e)

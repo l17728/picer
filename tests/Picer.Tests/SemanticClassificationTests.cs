@@ -54,6 +54,33 @@ public sealed class SemanticClassificationTests : IDisposable
     }
 
     [Fact]
+    public void PhotoTagBatchRollsBackLinksAndSyncEditsWhenOnePhotoIsMissing()
+    {
+        _db = new PicerDatabase(Path.Combine(_dataDir, "test.db"));
+        var source = _db.AddSource(_dataDir);
+        _db.UpsertImage(new ImageRecord
+        {
+            SourceId = source.Id,
+            Path = Path.Combine(_dataDir, "photo.jpg"),
+            FileSize = 100,
+            ModifiedUtc = DateTime.UtcNow,
+            Status = ImageStatus.Active,
+            IndexedUtc = DateTime.UtcNow
+        });
+        var image = Assert.Single(_db.GetImages(source.Id));
+
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() =>
+            SemanticEngine.ApplyPhotoTagChanges(_db, [image.Id, long.MaxValue], [("batch", true)]));
+        Assert.Empty(SemanticEngine.GetTags(_db));
+        Assert.Empty(SemanticEngine.GetImageTags(_db, image.Id));
+        Assert.Empty(_db.GetPendingMetadataEdits());
+
+        SemanticEngine.ApplyPhotoTagChanges(_db, [image.Id], [("batch", true)]);
+        Assert.Single(SemanticEngine.GetImageTags(_db, image.Id));
+        Assert.Equal("tag-link", Assert.Single(_db.GetPendingMetadataEdits()).Kind);
+    }
+
+    [Fact]
     public void Albums_AddAndGet_ReturnsCorrectCount()
     {
         _db = new PicerDatabase(Path.Combine(_dataDir, "test.db"));

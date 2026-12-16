@@ -14,8 +14,12 @@ public static class SemanticEngine
     #region Tags
 
     public static List<Tag> GetTags(PicerDatabase db)
+        => GetTags(db, null);
+
+    private static List<Tag> GetTags(PicerDatabase db, SqliteTransaction? transaction)
     {
         using var cmd = db.Command("SELECT * FROM tags ORDER BY name");
+        cmd.Transaction = transaction;
         var tags = new List<Tag>();
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -73,12 +77,41 @@ public static class SemanticEngine
     public static void RemoveTag(PicerDatabase db, long imageId, long tagId)
     {
         using var transaction = db.BeginTransaction();
+        RemoveTag(db, imageId, tagId, transaction);
+        transaction.Commit();
+    }
+
+    private static void RemoveTag(PicerDatabase db, long imageId, long tagId, SqliteTransaction transaction)
+    {
         using var cmd = db.Command("DELETE FROM image_tags WHERE image_id = $img AND tag_id = $tag");
         cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$img", imageId);
         cmd.Parameters.AddWithValue("$tag", tagId);
         cmd.ExecuteNonQuery();
         db.RecordMetadataEdit("tag-link", imageId, tagId.ToString(System.Globalization.CultureInfo.InvariantCulture), "0", transaction);
+    }
+
+    public static void ApplyPhotoTagChanges(PicerDatabase db, IReadOnlyCollection<long> imageIds,
+        IReadOnlyCollection<(string Name, bool Assigned)> changes)
+    {
+        using var transaction = db.BeginTransaction();
+        var tags = GetTags(db, transaction);
+        foreach (var change in changes)
+        {
+            var tag = tags.FirstOrDefault(existing => string.Equals(existing.Name, change.Name,
+                StringComparison.CurrentCultureIgnoreCase));
+            if (tag is null && change.Assigned)
+            {
+                tag = AddTag(db, change.Name, transaction);
+                tags.Add(tag);
+            }
+            if (tag is null) continue;
+            foreach (var id in imageIds)
+            {
+                if (change.Assigned) AssignTag(db, id, tag.Id, transaction);
+                else RemoveTag(db, id, tag.Id, transaction);
+            }
+        }
         transaction.Commit();
     }
 
