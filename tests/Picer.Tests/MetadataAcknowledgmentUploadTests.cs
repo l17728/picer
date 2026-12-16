@@ -11,6 +11,8 @@ public sealed class MetadataAcknowledgmentUploadTests
     [Theory]
     [InlineData("ignore", null)]
     [InlineData("move", 17L)]
+    [InlineData("unassign", null)]
+    [InlineData("resolve_conflict", 17L)]
     public async Task QueuedFaceRemovalIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain(string action, long? personId)
     {
         var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));
@@ -29,18 +31,22 @@ public sealed class MetadataAcknowledgmentUploadTests
                     using var command = writer.Command("UPDATE mirror_checkpoint SET metadata_revision=metadata_revision WHERE id=1");
                     command.Transaction = transaction;
                     command.ExecuteNonQuery();
-                    id = await client.QueueFaceClassificationAsync(database, new([7, 8], action, personId))
+                    var change = action == "resolve_conflict"
+                        ? new FaceClassificationChange([7], action, personId, ExpectedManualPersonId: 17, ExpectedSuggestedPersonId: 18)
+                        : new FaceClassificationChange([7, 8], action, personId);
+                    id = await client.QueueFaceClassificationAsync(database, change)
                         .WaitAsync(TimeSpan.FromSeconds(10));
                     Assert.Null(database.NextFaceClassification());
                     Assert.True(database.HasStagedFaceClassifications());
                 }
-                Assert.Equal(new long[] { 7, 8 }, database.GetQueuedFaceRemovalIds().Order());
+                long[] expected = action == "resolve_conflict" ? [7] : [7, 8];
+                Assert.Equal(expected, database.GetQueuedFaceRemovalIds().Order());
                 Assert.Equal("pending", database.GetFaceClassificationState(id));
                 database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
                 Assert.True(database.MarkFaceClassificationAttempted(id));
-                database.RecordFaceClassificationReceipt(id, "epoch", new(2, "undo", []));
+                database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, "undo", []));
                 Assert.Equal("received", database.GetFaceClassificationState(id));
-                Assert.Equal(2, database.GetQueuedFaceRemovalIds().Count);
+                Assert.Equal(expected.Length, database.GetQueuedFaceRemovalIds().Count);
             }
 
             using var restarted = new PicerDatabase(path);

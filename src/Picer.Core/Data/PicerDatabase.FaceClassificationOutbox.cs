@@ -140,13 +140,14 @@ public sealed partial class PicerDatabase
     {
         var epoch = GetMirrorCheckpoint()?.Epoch;
         HashSet<long> result = _isInMemory ? [] : FaceJournal.Read().Where(item =>
-            item.Entry.Epoch == epoch && item.Entry.Change.Action is "ignore" or "move").SelectMany(item => item.Entry.Change.FaceIds).ToHashSet();
+            item.Entry.Epoch == epoch && item.Entry.Change.Action is "ignore" or "move" or "unassign" or "resolve_conflict")
+            .SelectMany(item => item.Entry.Change.FaceIds).ToHashSet();
         using var command = Command("""
             SELECT DISTINCT item.value FROM face_classification_outbox queued,
                 json_each(queued.payload,'$.faceIds') item
             WHERE queued.route='classify' AND queued.state IN ('pending','received')
               AND queued.epoch=(SELECT epoch FROM mirror_checkpoint WHERE id=1)
-              AND json_extract(queued.payload,'$.action') IN ('ignore','move')
+              AND json_extract(queued.payload,'$.action') IN ('ignore','move','unassign','resolve_conflict')
             """);
         using var reader = command.ExecuteReader();
         while (reader.Read()) result.Add(reader.GetInt64(0));

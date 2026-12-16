@@ -2105,8 +2105,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         face.IsResolvingConflict = true;
         try
         {
-            if (await TryApplyReversibleClassificationAsync(new([face.FaceId], "resolve_conflict", keepManual ? manual : suggested,
-                ExpectedManualPersonId: manual, ExpectedSuggestedPersonId: suggested)) is not > 0)
+            var change = new FaceClassificationChange([face.FaceId], "resolve_conflict", keepManual ? manual : suggested,
+                ExpectedManualPersonId: manual, ExpectedSuggestedPersonId: suggested);
+            if (await TryQueueClassificationForViewAsync(change, "已锁定人工标注，可按 Ctrl+Z 撤销")) return;
+            if (await TryApplyReversibleClassificationAsync(change) is not > 0)
             {
                 StatusText = "当前索引服务尚不支持冲突复核";
                 return;
@@ -2356,6 +2358,14 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             .ToDictionary(group => group.Key, group => group.Select(face => face.Record.SuggestedPersonId).FirstOrDefault());
         var faceIds = expandedFaces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
+        if (await TryQueueClassificationForViewAsync(new(faceIds, "unassign"),
+            $"已将 {faceIds.Length} 张人脸移回待分类，可按 Ctrl+Z 撤销",
+            () =>
+            {
+                foreach (var id in faceIds)
+                    AuditFaceAction("move_to_unassigned", id, null, sourceByFace.GetValueOrDefault(id),
+                        sourceByFace.GetValueOrDefault(id) is not null ? "false_positive" : "manual_unassignment");
+            })) return;
         RemoveFacesFromCurrentView(faceIds);
         StatusText = $"正在后台将 {faceIds.Length} 张人脸移到待分类…";
         try
@@ -2604,14 +2614,15 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private async Task CompleteQueuedClassificationAsync(IndexSyncClient sync, string operationId, long[] faceIds,
         long revision, string savedMessage, Action? audit)
     {
-        string? state;
+        (string? State, int Changed) outcome;
         try
         {
             await Task.Run(() => sync.ResumeFaceClassificationAsync(_database));
-            state = await Task.Run(() =>
+            outcome = await Task.Run(() =>
             {
                 using var reader = _database.OpenIndependentConnection();
-                return reader.GetFaceClassificationState(operationId);
+                return (reader.GetFaceClassificationState(operationId),
+                    reader.GetSavedFaceClassification(operationId)?.Changed ?? 0);
             });
         }
         catch (Exception exception)
@@ -2628,9 +2639,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             AppLogger.Warn($"People queued classification view refresh deferred; errorType={exception.GetType().Name}");
             return;
         }
-        if (revision == _faceClassificationSequence && state is "saved" or "review")
-            StatusText = state == "saved" ? savedMessage : "人脸分类需要复核，请查看重新刷新的列表";
-        if (state == "saved" && audit is not null)
+        if (revision == _faceClassificationSequence && outcome.State is "saved" or "review")
+            StatusText = outcome.State == "review" ? "人脸分类需要复核，请查看重新刷新的列表"
+                : outcome.Changed == 0 ? "所选人脸已是该分类" : savedMessage;
+        if (outcome.State == "saved" && audit is not null)
         {
             try { await UiWork.RunDatabaseAsync("People.AuditQueuedClassification", audit); }
             catch (Exception exception) { AppLogger.Warn($"People classification audit deferred; errorType={exception.GetType().Name}"); }
@@ -2730,10 +2742,14 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var cancellation = _collectionLoadCancellation = new CancellationTokenSource();
         try
         {
+            var queuedRemovals = await ReadQueuedFaceRemovalsAsync(cancellation.Token);
             var records = _services.ServiceMode
                 ? (await _services.Gateway.GetPeopleBrowseSnapshotAsync("ignored", SelectedFaceModelVersion,
                     limit: 5000, cancellationToken: cancellation.Token)).Faces
                 : await LoadOrderedFacesAsync(reader => reader.GetIgnoredFaces(5000, SelectedFaceModelVersion), cancellation.Token);
+            queuedRemovals.UnionWith(await ReadQueuedFaceRemovalsAsync(cancellation.Token));
+            if (queuedRemovals.Count > 0)
+                records = records.Where(face => !queuedRemovals.Contains(face.FaceId)).ToArray();
             cancellation.Token.ThrowIfCancellationRequested();
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Ignored) return;
             var items = _services.ServiceMode ? records.Select(CreateFaceItem).ToArray()
@@ -2741,6 +2757,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Ignored) return;
             await UiWork.AddInBatchesAsync(items, item =>
             {
+                if (_queuedRemovalInView.Contains(item.FaceId)) return;
                 DisplayedFaces.Add(item);
                 QueueDisplayedFaceThumbnail(item, cancellation.Token);
                 DisplayedFacesTitle = $"不分类 · {DisplayedFaces.Count}/{items.Count} 项";
@@ -2886,6 +2903,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 : await BuildBurstAwareFaceItemsAsync(faces, cancellationToken);
             await UiWork.AddInBatchesAsync(items, item =>
             {
+                if (_queuedRemovalInView.Contains(item.FaceId) || !group.Faces.Any(face => face.FaceId == item.FaceId)) return;
                 DisplayedFaces.Add(item);
                 QueueDisplayedFaceThumbnail(item, cancellationToken);
                 DisplayedFacesTitle = $"{group.GroupTitle} · {DisplayedFaces.Count}/{items.Count}";
@@ -3043,6 +3061,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         AppLogger.Info($"People named-person load started: personId={person.Id}");
         try
         {
+            var queuedRemovals = await ReadQueuedFaceRemovalsAsync(cancellationToken);
             var remoteSnapshot = _services.ServiceMode
                 ? await _services.Gateway.GetPeopleBrowseSnapshotAsync("person", personId: person.Id,
                     limit: 5000, cancellationToken: cancellationToken)
@@ -3051,6 +3070,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 ? remoteSnapshot!.Faces.ToArray()
                 : await UiWork.ReadSnapshotAsync("People.NamedFaces.Load", _database, connection =>
                     new VisionAnalysisRepository(connection).GetPersonFaces(person.Id).ToArray(), cancellationToken);
+            queuedRemovals.UnionWith(await ReadQueuedFaceRemovalsAsync(cancellationToken));
+            if (queuedRemovals.Count > 0)
+                photos = photos.Where(face => !queuedRemovals.Contains(face.FaceId)).ToArray();
             VideoFaceTimelineRecord[] localVideos = _services.ServiceMode ? []
                 : await UiWork.ReadSnapshotAsync("People.NamedVideoFaces.Load", _database, connection =>
                     _services.VideoFaceTimeline?.WithDatabase(connection).GetPersonFaces(person.Id).ToArray() ?? [], cancellationToken);
@@ -3062,7 +3084,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (preserveDisplayed && _services.ServiceMode)
             {
-                UpdateDisplayedFaces(items);
+                UpdateDisplayedFaces(items.Where(item => !_queuedRemovalInView.Contains(item.FaceId)).ToArray());
                 AssignedFaces.Clear();
                 foreach (var item in DisplayedFaces) AssignedFaces.Add(item);
             }
@@ -3071,6 +3093,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 if (preserveDisplayed) { AssignedFaces.Clear(); DisplayedFaces.Clear(); }
                 await UiWork.AddInBatchesAsync(items, item =>
                 {
+                    if (_queuedRemovalInView.Contains(item.FaceId)) return;
                     AssignedFaces.Add(item);
                     DisplayedFaces.Add(item);
                     QueueDisplayedFaceThumbnail(item, cancellationToken);
