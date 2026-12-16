@@ -30,6 +30,27 @@ public sealed class VideoFaceCausalTests : IDisposable
         { BaseVersion=baseline };
 
     [Fact]
+    public void BatchReviewSurvivesReopenAndOverridesStaleVideoDetails()
+    {
+        var before = _timeline.GetTimeline(1);
+        Assert.Throws<ArgumentException>(() => _timeline.ApplyReviewBatch([
+            new(11, VideoFaceReviewAction.Confirm, 2),
+            new(11, (VideoFaceReviewAction)99)
+        ]));
+        Assert.Empty(_database.GetPendingMetadataEdits());
+
+        _timeline.ApplyReviewBatch([new(11, VideoFaceReviewAction.Confirm, 2, 1)]);
+        using var reopened = _database.OpenIndependentConnection();
+        var pending = reopened.GetPendingMetadataEdits();
+        Assert.Contains(pending, edit => edit.Kind == "video-face-rejection");
+        Assert.Contains(pending, edit => edit.Kind == "video-face-state");
+        var projected = Assert.Single(_timeline.WithDatabase(reopened).ApplyPendingReviews(1, before));
+        Assert.Equal(2L, projected.AssignedPersonId);
+        Assert.Equal("confirmed", projected.AssignmentState);
+        Assert.Null(projected.SuggestedPersonId);
+    }
+
+    [Fact]
     public async Task ReassignmentIsPublishedBeforeReadingTheAuthoritativeVideo()
     {
         using var server = new PicerDatabase(":memory:");

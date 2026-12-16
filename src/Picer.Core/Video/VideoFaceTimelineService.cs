@@ -1,8 +1,14 @@
 using Picer.Core.Data;
 using Picer.Core.Models;
 using Picer.Core.Vision;
+using Microsoft.Data.Sqlite;
 
 namespace Picer.Core.Video;
+
+public enum VideoFaceReviewAction { Confirm, Reject, Ignore, Unassign }
+
+public sealed record VideoFaceReviewChange(long FaceId, VideoFaceReviewAction Action, long? PersonId = null,
+    long? RejectedSuggestionId = null);
 
 public sealed record VideoFaceTimelineRecord(double TimestampSeconds, string KeyframePath, NormalizedFaceBox Box,
     float Confidence, long FaceId, long? SuggestedPersonId, string? SuggestedPersonName, double? MatchConfidence,
@@ -119,6 +125,30 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
 
     public IReadOnlyList<VideoFaceTimelineRecord> GetTimeline(long videoId) => ReadTimeline(database, videoId, analyzer.ModelVersion, includeAllModels);
 
+    public IReadOnlyList<VideoFaceTimelineRecord> ApplyPendingReviews(long videoId, IReadOnlyList<VideoFaceTimelineRecord> timeline)
+    {
+        using var command = database.Command("""
+            SELECT DISTINCT edit.entity_id FROM metadata_edits edit
+            JOIN video_detected_faces face ON face.id=edit.entity_id
+            WHERE face.video_id=$video AND edit.server_version=0
+                AND edit.kind IN ('video-face-state','video-face-rejection')
+            """);
+        command.Parameters.AddWithValue("$video", videoId);
+        var pending = new HashSet<long>();
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) pending.Add(rows.GetInt64(0));
+        if (pending.Count == 0) return timeline;
+        var local = GetTimeline(videoId).Where(face => pending.Contains(face.FaceId)).ToDictionary(face => face.FaceId);
+        return timeline.Select(face => local.TryGetValue(face.FaceId, out var edit) && edit.ModelVersion == face.ModelVersion
+            ? face with
+            {
+                AssignedPersonId = edit.AssignedPersonId, AssignedPersonName = edit.AssignedPersonName,
+                AssignmentState = edit.AssignmentState, SuggestedPersonId = edit.SuggestedPersonId,
+                SuggestedPersonName = edit.SuggestedPersonName, MatchConfidence = edit.MatchConfidence
+            }
+            : face).ToArray();
+    }
+
     public static IReadOnlyList<VideoFaceTimelineRecord> ReadTimeline(PicerDatabase database, long videoId, string preferredModel, bool includeAllModels = false)
     {
         var preferred = GetTimelineForModel(database, videoId, preferredModel, includeAllModels);
@@ -197,9 +227,46 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
     }
 
     public void Confirm(long videoFaceId,long personId)
+        => ApplyReviewBatch([new(videoFaceId, VideoFaceReviewAction.Confirm, personId)]);
+
+    public void RejectSuggestion(long videoFaceId,long personId)
+        => ApplyReviewBatch([new(videoFaceId, VideoFaceReviewAction.Reject, personId)]);
+
+    public void MarkIgnored(long videoFaceId)
+        => ApplyReviewBatch([new(videoFaceId, VideoFaceReviewAction.Ignore)]);
+
+    public void ClearManualAssignment(long videoFaceId)
+        => ApplyReviewBatch([new(videoFaceId, VideoFaceReviewAction.Unassign)]);
+
+    public void ApplyReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes)
     {
-        using var transaction=database.BeginTransaction();
-        database.RequireOwnedVideoFace(videoFaceId,transaction);
+        using var transaction = database.BeginTransaction();
+        foreach (var change in changes)
+        {
+            database.RequireOwnedVideoFace(change.FaceId, transaction);
+            switch (change.Action)
+            {
+                case VideoFaceReviewAction.Confirm when change.PersonId is long person:
+                    if (change.RejectedSuggestionId is long suggested && suggested != person)
+                        RejectSuggestionCore(change.FaceId, suggested, transaction);
+                    ConfirmCore(change.FaceId, person, transaction);
+                    break;
+                case VideoFaceReviewAction.Reject when change.PersonId is long rejected:
+                    RejectSuggestionCore(change.FaceId, rejected, transaction);
+                    break;
+                case VideoFaceReviewAction.Ignore:
+                case VideoFaceReviewAction.Unassign:
+                    ClearAssignmentCore(change.FaceId, change.Action == VideoFaceReviewAction.Ignore, transaction);
+                    break;
+                default:
+                    throw new ArgumentException("video_face_review_invalid", nameof(changes));
+            }
+        }
+        transaction.Commit();
+    }
+
+    private void ConfirmCore(long videoFaceId, long personId, SqliteTransaction transaction)
+    {
         // A manual confirmation supersedes the model's pending suggestion. Keep
         // only the confirmed identity so every UI projection stops presenting
         // the face as pending and a later correction cannot be masked by stale
@@ -211,35 +278,23 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
         using var clear=database.Command("DELETE FROM video_face_person_rejections WHERE video_face_id=$face AND person_id=$person");
         clear.Transaction=transaction;clear.Parameters.AddWithValue("$face",videoFaceId);clear.Parameters.AddWithValue("$person",personId);
         if(clear.ExecuteNonQuery()>0) database.RecordVideoFacePersonRejection(videoFaceId,personId,false,transaction);
-        database.RecordVideoFaceManualState(videoFaceId,transaction);transaction.Commit();
+        database.RecordVideoFaceManualState(videoFaceId,transaction);
     }
 
-    public void RejectSuggestion(long videoFaceId,long personId)
+    private void RejectSuggestionCore(long videoFaceId, long personId, SqliteTransaction transaction)
     {
-        using var transaction=database.BeginTransaction();
-        database.RequireOwnedVideoFace(videoFaceId,transaction);
         using(var reject=database.Command("INSERT OR IGNORE INTO video_face_person_rejections(video_face_id,person_id,created_utc) VALUES($face,$person,$now)")){reject.Transaction=transaction;reject.Parameters.AddWithValue("$face",videoFaceId);reject.Parameters.AddWithValue("$person",personId);reject.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("o"));reject.ExecuteNonQuery();}
         using(var clear=database.Command("UPDATE video_detected_faces SET suggested_person_id=NULL,match_confidence=NULL,updated_utc=$now WHERE id=$face")){clear.Transaction=transaction;clear.Parameters.AddWithValue("$face",videoFaceId);clear.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("o"));clear.ExecuteNonQuery();}
         database.RecordVideoFacePersonRejection(videoFaceId,personId,true,transaction);
-        transaction.Commit();
     }
 
-    public void MarkIgnored(long videoFaceId)
+    private void ClearAssignmentCore(long videoFaceId, bool ignore, SqliteTransaction transaction)
     {
-        using var transaction=database.BeginTransaction();
-        database.RequireOwnedVideoFace(videoFaceId,transaction);
-        using var command=database.Command("UPDATE video_detected_faces SET assigned_person_id=NULL,assignment_state='ignored',updated_utc=$now WHERE id=$face");
+        using var command=database.Command("UPDATE video_detected_faces SET assigned_person_id=NULL,assignment_state=$state,updated_utc=$now WHERE id=$face");
         command.Transaction=transaction;
+        command.Parameters.AddWithValue("$state",ignore ? "ignored" : (object)DBNull.Value);
         command.Parameters.AddWithValue("$face",videoFaceId);command.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("o"));command.ExecuteNonQuery();
-        database.RecordVideoFaceManualState(videoFaceId,transaction);transaction.Commit();
-    }
-
-    public void ClearManualAssignment(long videoFaceId)
-    {
-        using var transaction=database.BeginTransaction();database.RequireOwnedVideoFace(videoFaceId,transaction);
-        using var clear=database.Command("UPDATE video_detected_faces SET assigned_person_id=NULL,assignment_state=NULL,updated_utc=$now WHERE id=$face");
-        clear.Transaction=transaction;clear.Parameters.AddWithValue("$face",videoFaceId);clear.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));clear.ExecuteNonQuery();
-        database.RecordVideoFaceManualState(videoFaceId,transaction);transaction.Commit();
+        database.RecordVideoFaceManualState(videoFaceId,transaction);
     }
 
     private static byte[] ToBytes(IReadOnlyList<float> values){var bytes=new byte[values.Count*4];for(var i=0;i<values.Count;i++)BitConverter.TryWriteBytes(bytes.AsSpan(i*4,4),values[i]);return bytes;}

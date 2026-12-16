@@ -37,6 +37,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     private long _videoFaceThumbnailRequestTicks;
     private VideoItemViewModel[] _selectedVideos = [];
     private VideoFaceItemViewModel[] _selectedVideoFaces = [];
+    private long _videoFaceReviewRevision;
     [ObservableProperty] private VideoItemViewModel? _selectedVideo;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ScanCommand))]
@@ -385,7 +386,6 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         }
         TranscriptText = ExtractTranscriptText(details.Transcript);
         SummaryText = details.Summary ?? "服务端尚未生成融合摘要";
-        PeopleTimelineText = FormatTimeline(details.Timeline);
         foreach (var cached in GetCachedRemoteFrames(details.Frames, details.Video.Id, _services.RemoteVideoCacheRoot ?? AppServices.RemoteDataRoot, _services.RemoteThumbnails, details.Video))
             Frames.Add(CreateVideoKeyframeItem(cached, details.Video));
         var people = await _services.Gateway.ListPeopleAsync(cancellationToken);
@@ -399,7 +399,13 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             }));
         cancellationToken.ThrowIfCancellationRequested();
         if (SelectedVideo?.Record.Id != selected.Record.Id) return;
-        PopulateVideoFaces(details.Timeline, people, frames);
+        var timeline = faceTimeline is null ? details.Timeline :
+            await UiWork.ReadSnapshotAsync("VideoPeople.PendingReview", repository.Database,
+                reader => faceTimeline.WithDatabase(reader).ApplyPendingReviews(selected.Record.Id, details.Timeline), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (SelectedVideo?.Record.Id != selected.Record.Id) return;
+        PeopleTimelineText = FormatTimeline(timeline);
+        PopulateVideoFaces(timeline, people, frames);
         Frames.Clear();
         await UiWork.AddInBatchesAsync(frames, frame => Frames.Add(CreateVideoKeyframeItem(frame, details.Video)), cancellationToken, batchSize: 30);
         AppLogger.Info($"Video details loaded from IndexService: video={selected.Record.Id}; frames={frames.Count}; faces={details.Timeline.Count}; elapsedMs={started.ElapsedMilliseconds}");
@@ -431,6 +437,11 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         ScheduleVideoFaceThumbnails();
         VideoPeople.Clear();
         foreach (var person in people ?? []) VideoPeople.Add(person);
+        RebuildVideoFaceGroups(faces);
+    }
+
+    private void RebuildVideoFaceGroups(IReadOnlyList<VideoFaceTimelineRecord> faces)
+    {
         var selectedKey = SelectedVideoFaceGroup?.Key ?? "all";
         VideoFaceGroups.Clear();
         VideoFaceGroups.Add(new("all", $"全部人脸（{faces.Count}）"));
@@ -489,19 +500,11 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             ? faces.Where(face => face.Record.SuggestedPersonId is not null).ToArray()
             : faces;
         if (confirmable.Length == 0) { StatusText = "所选人脸没有待确认推荐；请选择人物后点击“是”进行确认或更正"; return; }
-        await SaveVideoFaceIdentitiesAsync(() =>
-        {
-            foreach (var face in confirmable)
-            {
-                var personId = target?.Id ?? face.Record.SuggestedPersonId!.Value;
-                if (face.Record.SuggestedPersonId is long suggested && suggested != personId)
-                    faceTimeline.RejectSuggestion(face.Record.FaceId, suggested);
-                faceTimeline.Confirm(face.Record.FaceId, personId);
-            }
-        }, target is null
+        await SaveVideoFaceReviewAsync(confirmable.Select(face => new VideoFaceReviewChange(face.Record.FaceId,
+            VideoFaceReviewAction.Confirm, target?.Id ?? face.Record.SuggestedPersonId!.Value, face.Record.SuggestedPersonId)).ToArray(),
+            target is null
             ? $"已确认 {confirmable.Length} 张视频人脸"
-            : $"已将 {confirmable.Length} 张视频人脸确认归入“{target.DisplayName}”",
-            confirmable.Select(face => face.Record.FaceId).ToArray());
+            : $"已将 {confirmable.Length} 张视频人脸确认归入“{target.DisplayName}”");
     }
 
     [RelayCommand]
@@ -510,16 +513,9 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         var faces = GetSelectedVideoFaces();
         if (faces.Length == 0 || SelectedVideoPerson is null || faceTimeline is null) { StatusText = "请选择视频人脸和正确人物"; return; }
         var person = SelectedVideoPerson;
-        await SaveVideoFaceIdentitiesAsync(() =>
-        {
-            foreach (var face in faces)
-            {
-                if (face.Record.SuggestedPersonId is long suggested && suggested != person.Id)
-                    faceTimeline.RejectSuggestion(face.Record.FaceId, suggested);
-                faceTimeline.Confirm(face.Record.FaceId, person.Id);
-            }
-        }, $"已将 {faces.Length} 张视频人脸归入“{person.DisplayName}”",
-            faces.Select(face => face.Record.FaceId).ToArray());
+        await SaveVideoFaceReviewAsync(faces.Select(face => new VideoFaceReviewChange(face.Record.FaceId,
+            VideoFaceReviewAction.Confirm, person.Id, face.Record.SuggestedPersonId)).ToArray(),
+            $"已将 {faces.Length} 张视频人脸归入“{person.DisplayName}”");
     }
 
     [RelayCommand]
@@ -527,11 +523,9 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     {
         var faces = GetSelectedVideoFaces().Where(face => face.Record.SuggestedPersonId is not null).ToArray();
         if (faces.Length == 0 || faceTimeline is null) { StatusText = "所选人脸没有推荐人物"; return; }
-        await SaveVideoFaceIdentitiesAsync(() =>
-        {
-            foreach (var face in faces) faceTimeline.RejectSuggestion(face.Record.FaceId, face.Record.SuggestedPersonId!.Value);
-        }, $"已否定 {faces.Length} 张人脸的推荐，请选择正确人物",
-            faces.Select(face => face.Record.FaceId).ToArray());
+        await SaveVideoFaceReviewAsync(faces.Select(face => new VideoFaceReviewChange(face.Record.FaceId,
+            VideoFaceReviewAction.Reject, face.Record.SuggestedPersonId)).ToArray(),
+            $"已否定 {faces.Length} 张人脸的推荐，请选择正确人物");
     }
 
     [RelayCommand]
@@ -539,11 +533,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     {
         var faces = GetSelectedVideoFaces();
         if (faces.Length == 0 || faceTimeline is null) { StatusText = "请先选择视频人脸"; return; }
-        await SaveVideoFaceIdentitiesAsync(() =>
-        {
-            foreach (var face in faces) faceTimeline.MarkIgnored(face.Record.FaceId);
-        }, $"已将 {faces.Length} 张视频人脸标记为不分类",
-            faces.Select(face => face.Record.FaceId).ToArray());
+        await SaveVideoFaceReviewAsync(faces.Select(face => new VideoFaceReviewChange(face.Record.FaceId,
+            VideoFaceReviewAction.Ignore)).ToArray(), $"已将 {faces.Length} 张视频人脸标记为不分类");
     }
 
     [RelayCommand]
@@ -551,11 +542,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     {
         var faces=GetSelectedVideoFaces();
         if(faces.Length==0 || faceTimeline is null) { StatusText="请先选择视频人脸";return; }
-        await SaveVideoFaceIdentitiesAsync(()=>
-        {
-            foreach(var face in faces) faceTimeline.ClearManualAssignment(face.Record.FaceId);
-        },$"已将 {faces.Length} 张视频人脸移回待分类",
-            faces.Select(face => face.Record.FaceId).ToArray());
+        await SaveVideoFaceReviewAsync(faces.Select(face => new VideoFaceReviewChange(face.Record.FaceId,
+            VideoFaceReviewAction.Unassign)).ToArray(), $"已将 {faces.Length} 张视频人脸移回待分类");
     }
 
     private VideoFaceItemViewModel[] GetSelectedVideoFaces()
@@ -571,7 +559,77 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             : [];
     }
 
-    private async Task SaveVideoFaceIdentitiesAsync(Action save, string message, long[]? faceIds = null)
+    private async Task SaveVideoFaceReviewAsync(VideoFaceReviewChange[] changes, string message)
+    {
+        if (faceTimeline is null || SelectedVideo is not { } selected) return;
+        try
+        {
+            await UiWork.RunDatabaseAsync("VideoPeople.SaveReview", () => faceTimeline.ApplyReviewBatch(changes));
+        }
+        catch (Exception exception)
+        {
+            StatusText = "视频人物标注未能写入本机，请重试";
+            AppLogger.Warn($"Video face review write failed; errorType={exception.GetType().Name}");
+            return;
+        }
+
+        var videoId = selected.Record.Id;
+        var faceIds = changes.Select(change => change.FaceId).Distinct().ToArray();
+        var revision = ++_videoFaceReviewRevision;
+        if (SelectedVideo?.Record.Id == videoId)
+            StatusText = _services.ServiceMode ? message + "，后台正在同步" : message;
+        await RefreshVideoFaceReviewAsync(videoId, faceIds);
+        _ = PublishVideoFaceReviewAsync(videoId, faceIds, revision, message);
+    }
+
+    private async Task PublishVideoFaceReviewAsync(long videoId, long[] faceIds, long revision, string message)
+    {
+        try
+        {
+            if (_services.ServiceMode)
+            {
+                var sync = _services.SyncClient ?? throw new InvalidOperationException("video_face_sync_unavailable");
+                await Task.Run(() => sync.PublishVideoFaceAssignmentsAsync(_services.Db, faceIds));
+                if (SelectedVideo?.Record.Id == videoId && revision == _videoFaceReviewRevision)
+                    StatusText = message;
+            }
+            else _services.QueueImmediateRemoteSync("视频人物标注写入");
+            if (_identityChanged is not null) await _identityChanged();
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"Video face review synchronization deferred; errorType={exception.GetType().Name}");
+            AppServices.QueueRemoteMirrorReconciliation("video face review deferred");
+            await RefreshVideoFaceReviewAsync(videoId, faceIds);
+            if (SelectedVideo?.Record.Id == videoId && revision == _videoFaceReviewRevision)
+                StatusText = "视频人物标注已写入本机，请在同步后复核归属";
+        }
+    }
+
+    private async Task RefreshVideoFaceReviewAsync(long videoId, long[] faceIds)
+    {
+        if (faceTimeline is null || SelectedVideo?.Record.Id != videoId) return;
+        try
+        {
+            var updated = await UiWork.ReadSnapshotAsync("VideoPeople.ReviewProjection", repository.Database,
+                reader => faceTimeline.WithDatabase(reader).GetTimeline(videoId)
+                    .Where(face => faceIds.Contains(face.FaceId)).ToDictionary(face => face.FaceId));
+            if (SelectedVideo?.Record.Id != videoId) return;
+            var selectedFace = SelectedVideoFace;
+            foreach (var item in VideoFaces)
+                if (updated.TryGetValue(item.Record.FaceId, out var face)) item.UpdateReview(face);
+            var timeline = VideoFaces.Select(item => item.Record).ToArray();
+            RebuildVideoFaceGroups(timeline);
+            if (selectedFace is not null && FilteredVideoFaces.Contains(selectedFace)) SelectedVideoFace = selectedFace;
+            PeopleTimelineText = FormatTimeline(timeline);
+        }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"Video face review projection deferred; errorType={exception.GetType().Name}");
+        }
+    }
+
+    private async Task SaveVideoFaceIdentitiesAsync(Action save, string message)
     {
         var selectedFaceId = SelectedVideoFace?.Record.FaceId;
         var selectedVideoId = SelectedVideo?.Record.Id;
@@ -586,22 +644,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             return;
         }
 
-        if (_services.ServiceMode && faceIds is not null)
-        {
-            try
-            {
-                var sync = _services.SyncClient ?? throw new InvalidOperationException("照片空间连接尚未就绪。");
-                await sync.PublishVideoFaceAssignmentsAsync(_services.Db, faceIds);
-            }
-            catch (Exception exception)
-            {
-                _services.QueueImmediateRemoteSync("重试视频人物标注");
-                StatusText = $"本机已记录视频人物标注，服务端索引尚未确认：{exception.Message}";
-                AppLogger.Error("视频人物标注同步失败", exception);
-                return;
-            }
-        }
-        else _services.QueueImmediateRemoteSync("视频人物标注写入");
+        _services.QueueImmediateRemoteSync("视频人物标注写入");
         try
         {
             if (_identityChanged is not null) await _identityChanged();
@@ -1209,7 +1252,20 @@ public sealed partial class VideoFaceItemViewModel(VideoFaceTimelineRecord recor
     int remoteKeyframeOrdinal = -1) : ObservableObject
 {
     private static readonly SemaphoreSlim CropSlots = new(2, 2);
-    public VideoFaceTimelineRecord Record { get; } = record;
+    public VideoFaceTimelineRecord Record { get; private set; } = record;
+
+    internal void UpdateReview(VideoFaceTimelineRecord face)
+    {
+        Record = Record with
+        {
+            AssignedPersonId = face.AssignedPersonId, AssignedPersonName = face.AssignedPersonName,
+            AssignmentState = face.AssignmentState, SuggestedPersonId = face.SuggestedPersonId,
+            SuggestedPersonName = face.SuggestedPersonName, MatchConfidence = face.MatchConfidence
+        };
+        OnPropertyChanged(nameof(Record));
+        OnPropertyChanged(nameof(Identity));
+        OnPropertyChanged(nameof(HasSuggestion));
+    }
     public string KeyframePath => Record.KeyframePath;
     public string Timestamp => TimeSpan.FromSeconds(Record.TimestampSeconds).ToString(@"hh\:mm\:ss");
     public string Identity => Record.AssignmentState switch
