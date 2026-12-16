@@ -40,3 +40,8 @@ Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/g
 
 - 13 项核心测试和 2 项照片人物桌面回归通过。补测验证一次撤销仅排除对应回执，仍能找到更早的可撤销操作。
 - 正式 GUI 来自隔离构建提交 `be16f0b`，路径为 `G:/picer/artifacts/photo-multiple-undo-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `8FA17DB48EE62FA550B2987B1C859B39FDB6C589DCDA6879EEFDCCF3737E843F`。主窗口和开始菜单已切换，继续使用现有 IndexService。
+
+## 本地图库连续撤销（2026-12-17）
+
+- 14 项核心回归和 2 项照片人物桌面回归通过。桌面用例对同一人脸先移回待分类再标为不分类，连续撤销两次后恢复原确认人物。
+- 正式 GUI 来自隔离构建提交 `4d0b351`，路径为 `G:/picer/artifacts/local-photo-undo-20261217/gui/Picer.App.exe`，应用 DLL SHA-256 为 `13103139EC63E7AECAFD6BCB2747056CA58920F318A5C4683C4AAFA5E342500F`。主窗口与开始菜单入口已核对。生产 IndexService 无需升级。
