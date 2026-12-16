@@ -10,3 +10,10 @@ Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/g
 
 - Windows x64 Release DLL SHA-256 为 71F8F37CB88A1CD7222B084A78C5E80E66BF1459A225D8DEC6BC51C6B994A626。
 - Linux x64 Release 构建路径为 G:/picer/artifacts/face-naming-journal-20261216/linux-x64/Picer.IndexService，DLL SHA-256 为 86899ED562A0DAF839E98CCB7DF6A34E80D2DC31FEA02EEE1EED65DBA3911641。
+
+## 生产上线
+
+- 21 项定向回归通过，覆盖独立日志写入、启动后回执恢复、服务端幂等和撤销。
+- 生产 IndexService 已部署 `1b129f7`，部署编号为 `20261216T121754824Z`。正式 Linux 单文件为 `G:/picer/artifacts/face-naming-production-20261216/20261216T121754824Z/publish/Picer.IndexService`，SHA-256 为 `51c59f2f552ccbff03b1ec822d48cd8103f5dfe00853e1e7b5e70a15faf58222`。数据库停写备份位于 `/opt/picer-index.backup-20261216T121754824Z`。
+- 生产接口以不存在的人脸探测，返回预期冲突。成功创建、重放和撤销使用隔离数据验证。
+- 正式 GUI 已从新构建路径启动，主窗口可响应，开始菜单入口已切换。原分类作业已继续运行，仍为四路并发且不限制调用次数。
