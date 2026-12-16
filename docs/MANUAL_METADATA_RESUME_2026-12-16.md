@@ -7,3 +7,5 @@
 Windows x64 Release 构建位于 G:/picer/artifacts/manual-metadata-resume-20261216/gui/Picer.App.exe，应用 DLL 的 SHA-256 为 296252856533F21C14892B57BF2E85EE6A61635A8D39BB04D6DDAC2E0D989F64。
 
 严格构建和 6 项相关回归通过，覆盖标签批次部分失败回滚、元数据回执去重、描述断线后续传及冲突时继续处理其他描述。
+
+生产 GUI 已切换并显示主窗口，开始菜单已更新。此发布沿用现有 schema 95，生产 IndexService 保持运行。本轮在隔离测试中验证实际写入和重试，生产只检查启动及入口。
