@@ -12,7 +12,8 @@ public sealed record FaceManualState(long? PersonId,string State,string ModelVer
 
 public sealed partial class PicerDatabase
 {
-    public FacePersonNamingResult ConfirmNewPerson(FacePersonNamingRequest request, string epoch, SqliteTransaction transaction)
+    public FacePersonNamingResult ConfirmNewPerson(FacePersonNamingRequest request, string epoch, SqliteTransaction transaction,
+        string? durableOperationId = null)
     {
         var displayName = request.Name?.Trim();
         if (displayName is null || displayName.Length is < 1 or > 100 || request.FaceIds is null ||
@@ -23,7 +24,7 @@ public sealed partial class PicerDatabase
         var selected = faceIds.ToHashSet();
         // The same request can be retried after the response is lost. Its person
         // edit receipt is committed together with the new person and all faces.
-        var operationId = DeviceAuthorization.Digest(JsonSerializer.Serialize(new
+        var operationId = durableOperationId ?? DeviceAuthorization.Digest(JsonSerializer.Serialize(new
             { Kind = "face-person-naming", Epoch = epoch, Name = displayName, Faces = faceIds }))[..32];
         var prior = ReadCurrentMetadataOperation(operationId, transaction);
         if (prior is not null)

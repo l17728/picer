@@ -14,6 +14,7 @@ public sealed class MetadataAcknowledgmentUploadTests
     [InlineData("unassign", null)]
     [InlineData("resolve_conflict", 17L)]
     [InlineData("reject", 17L)]
+    [InlineData("create_person", null)]
     public async Task QueuedFaceRemovalIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain(string action, long? personId)
     {
         var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));
@@ -34,7 +35,8 @@ public sealed class MetadataAcknowledgmentUploadTests
                     command.ExecuteNonQuery();
                     var change = action == "resolve_conflict"
                         ? new FaceClassificationChange([7], action, personId, ExpectedManualPersonId: 17, ExpectedSuggestedPersonId: 18)
-                        : new FaceClassificationChange([7, 8], action, personId);
+                        : new FaceClassificationChange([7, 8], action, personId,
+                            NewPersonName: action == "create_person" ? "待同步人物" : null);
                     id = await client.QueueFaceClassificationAsync(database, change)
                         .WaitAsync(TimeSpan.FromSeconds(10));
                     Assert.Null(database.NextFaceClassification());
@@ -45,7 +47,10 @@ public sealed class MetadataAcknowledgmentUploadTests
                 Assert.Equal("pending", database.GetFaceClassificationState(id));
                 database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
                 Assert.True(database.MarkFaceClassificationAttempted(id));
-                database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, "undo", []));
+                database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, "undo", [])
+                {
+                    Person = action == "create_person" ? new(17, "待同步人物", "", ["待同步人物"]) : null
+                });
                 Assert.Equal("received", database.GetFaceClassificationState(id));
                 Assert.Equal(expected.Length, database.GetQueuedFaceRemovalIds().Count);
             }
@@ -56,6 +61,8 @@ public sealed class MetadataAcknowledgmentUploadTests
             Assert.Null(restarted.NextFaceClassification());
             Assert.Empty(restarted.GetQueuedFaceRemovalIds());
             Assert.Equal("undo", restarted.GetLastFaceClassificationUndo("epoch"));
+            if (action == "create_person")
+                Assert.Equal("待同步人物", new PeopleService(restarted).Get(17)?.DisplayName);
         }
         finally
         {

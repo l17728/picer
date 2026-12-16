@@ -105,7 +105,12 @@ public sealed partial class IndexSyncClient
                     await Task.Run(() =>
                     {
                         if (entry.Route == "catalog-edit") independent.ApplyManualCatalogReceipt(result);
-                        else independent.MergeMetadataEdits(result.Edits, applyOnlyChangedFields: true);
+                        else
+                        {
+                            if (result.Person is { } person)
+                                independent.UpsertMirroredPerson(new PersonSummary(person.Id, person.DisplayName, result.Changed, 0));
+                            independent.MergeMetadataEdits(result.Edits, applyOnlyChangedFields: true);
+                        }
                         independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
                     }, cancellationToken).ConfigureAwait(false);
                 }

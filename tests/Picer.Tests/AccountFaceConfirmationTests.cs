@@ -211,6 +211,29 @@ public sealed class AccountFaceConfirmationTests
             using (var database = new PicerDatabase(databasePath))
                 Assert.Contains(database.GetAllMirroredFaceAssignments(),
                     assignment => assignment.FaceId == 2 && assignment.State == "suggested");
+
+            var queuedNaming = new FaceClassificationChange([2], "create_person", NewPersonName: "队列新建人物");
+            var namingId = Guid.NewGuid().ToString("N");
+            using var named = await PostClassificationAsync(editor, "classify-durable", queuedNaming, namingId);
+            named.EnsureSuccessStatusCode();
+            var namingResult = await named.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.NotNull(namingResult?.Person);
+            Assert.NotNull(namingResult.UndoToken);
+            using var namingReplay = await PostClassificationAsync(editor, "classify-durable", queuedNaming, namingId);
+            namingReplay.EnsureSuccessStatusCode();
+            var replayedNaming = await namingReplay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.Equal(namingResult.Person.Id, replayedNaming?.Person?.Id);
+            Assert.Equal(namingResult.UndoToken, replayedNaming?.UndoToken);
+            using var undoNaming = await PostClassificationAsync(editor, "undo-classification-durable",
+                new FaceClassificationUndoRequest(namingResult.UndoToken), Guid.NewGuid().ToString("N"));
+            undoNaming.EnsureSuccessStatusCode();
+            using (var database = new PicerDatabase(databasePath))
+            {
+                var restoredSuggestion = Assert.Single(database.GetAllMirroredFaceAssignments().Where(face => face.FaceId == 2));
+                Assert.Equal("suggested", restoredSuggestion.State);
+                Assert.Equal(suggestedPerson, restoredSuggestion.PersonId);
+                Assert.NotNull(new PeopleService(database).Get(namingResult.Person.Id));
+            }
         }
         finally
         {

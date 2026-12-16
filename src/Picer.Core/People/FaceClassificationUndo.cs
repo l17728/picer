@@ -6,7 +6,8 @@ namespace Picer.Core.People;
 
 public sealed record FaceClassificationChange(long[] FaceIds, string Action, long? PersonId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedManualPersonId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedSuggestedPersonId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedSuggestedPersonId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewPersonName = null);
 public sealed record FaceClassificationState(long FaceId, string ModelVersion, string Rows, long Revision,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ConflictResolved = false);
 public sealed record FaceClassificationUndo(FaceClassificationState[] Before, FaceClassificationState[] After, int Changed);
@@ -17,10 +18,25 @@ public sealed record FaceClassificationChangeResult(int Changed, string? UndoTok
     public IReadOnlyList<Picer.Core.Search.Tag>? Tags { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<Picer.Core.Search.Album>? Albums { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PersonRecord? Person { get; init; }
 }
 
 public sealed partial class PeopleService
 {
+    public FaceClassificationUndo ConfirmNewPersonWithUndo(FaceClassificationChange change, string epoch,
+        string operationId, SqliteTransaction transaction, out Picer.Core.Gateway.FacePersonNamingResult naming)
+    {
+        if (change.FaceIds is not { Length: > 0 and <= 5000 } || change.FaceIds.Any(id => id <= 0))
+            throw new ArgumentException("invalid_face_person_naming");
+        var ids = change.FaceIds.Distinct().ToArray();
+        var before = ids.Select(id => ReadClassificationState(id, transaction)).ToArray();
+        naming = database.ConfirmNewPerson(new(change.NewPersonName ?? "", ids), epoch, transaction, operationId);
+        foreach (var id in ids)
+            RecordTrainingAction(new(id, naming.Person.Id, "create_person", DateTime.UtcNow), transaction);
+        return new(before, ids.Select(id => ReadClassificationState(id, transaction)).ToArray(), ids.Length);
+    }
+
     public FaceClassificationUndo ApplyClassificationChange(FaceClassificationChange change)
     {
         using var transaction = database.BeginTransaction();

@@ -1847,6 +1847,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var sourceByFace = expandedFaces.GroupBy(face => face.FaceId)
             .ToDictionary(group => group.Key, group => group.Select(face => face.Record.SuggestedPersonId).FirstOrDefault());
         var faceIds = expandedFaces.Select(face => face.FaceId).Distinct().ToArray();
+        if (faceIds.Length > 0 && await TryQueueClassificationForViewAsync(
+            new(faceIds, "create_person", NewPersonName: name.Trim()),
+            "已创建人物并归类，可按 Ctrl+Z 撤销人脸归类")) return;
         RemoveFacesFromCurrentView(faceIds);
         StatusText = faceIds.Length == 0 ? "正在创建人物…" : $"正在创建人物并归入 {faceIds.Length} 张人脸…";
         try
@@ -1920,6 +1923,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var personId = SelectedPerson?.Id ?? SelectedFace.Record.SuggestedPersonId!.Value;
         var personName = SelectedPerson?.DisplayName ?? SelectedFace.Record.SuggestedPersonName!;
         var faceId = SelectedFace.Record.FaceId;
+        if (await TryQueueClassificationForViewAsync(new([faceId], "move", personId),
+            "已确认所选人脸，可按 Ctrl+Z 撤销")) return;
         try
         {
             await UiWork.RunDatabaseAsync(() => _peopleService.ConfirmFace(faceId, personId));
@@ -2599,6 +2604,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             return true;
         }
         finally { _pendingLocalClassificationWrites--; }
+        if (change.Action == "create_person" && NewPersonName.Trim() == change.NewPersonName)
+            NewPersonName = "";
         var revision = ++_faceClassificationSequence;
         _queuedRemovalInView.UnionWith(change.FaceIds);
         _ = CompleteQueuedClassificationAsync(sync, queuedOperation, change.FaceIds, revision, savedMessage, audit);

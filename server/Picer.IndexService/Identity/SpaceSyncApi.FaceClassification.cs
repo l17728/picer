@@ -60,6 +60,15 @@ public sealed partial class SpaceSyncApi
             if (path.EndsWith("/classify", StringComparison.Ordinal) || path.EndsWith("/classify-durable", StringComparison.Ordinal))
             {
                 var change = DeviceAuthorization.ReadDocument<FaceClassificationChange>(payload, 256 * 1024);
+                if (change.Action == "create_person")
+                {
+                    if (!durable || device.Kind != "gui")
+                        return Results.BadRequest(new { error = "face_person_naming_requires_durable_gui" });
+                    var namingOperation = DeviceAuthorization.Digest($"durable-face-person:{epoch}:{device.DeviceId}:{operationId}")[..32];
+                    var created = people.ConfirmNewPersonWithUndo(change, epoch, namingOperation, transaction, out var naming);
+                    var undo = protector.Protect(JsonSerializer.Serialize(created, DeviceAuthorization.Json), TimeSpan.FromHours(8));
+                    return Complete(new FaceClassificationChangeResult(created.Changed, undo, naming.Edits) { Person = naming.Person });
+                }
                 receipt = people.ApplyClassificationChange(change, transaction);
                 token = receipt.Changed == 0 ? null
                     : protector.Protect(JsonSerializer.Serialize(receipt, DeviceAuthorization.Json), TimeSpan.FromHours(8));
@@ -94,9 +103,10 @@ public sealed partial class SpaceSyncApi
                 return Results.Json(result);
             }
         }
-        catch (ArgumentException) when (path == "/api/sync/v2/catalog/edit-durable")
+        catch (ArgumentException)
         {
-            return Results.BadRequest(new { error = "catalog_change_invalid" });
+            return Results.BadRequest(new { error = path == "/api/sync/v2/catalog/edit-durable"
+                ? "catalog_change_invalid" : "face_classification_change_invalid" });
         }
         catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException or CryptographicException
             || exception is SqliteException { SqliteErrorCode: 19 })
