@@ -15,3 +15,8 @@ Windows x64 Release 路径为 `G:/picer/artifacts/video-person-naming-20261216/g
 - IndexService 部署编号为 `20261216T131545355Z`，正式 Linux 构建位于 `G:/picer/artifacts/video-person-naming-production-20261216/20261216T131545355Z/publish/Picer.IndexService`，SHA-256 为 `3fe1c9b9813a0fe880fa6d3dc573774cdfa2eec417a952d13faebabc1b3a3bd4`。五库停写备份位于 `/opt/picer-index.backup-20261216T131545355Z`。
 - 首次发布在停服务前因磁盘预留检查中止。清理软件包缓存和该次失败产生的重复发布文件后，使用新部署编号完成。
 - 生产接口以不存在的视频人脸探测，返回预期冲突。建人、归类及回放使用隔离数据验证。原分类作业续跑，配置为四路并发且不限制调用次数。
+
+## 后台重试回执更新
+
+- 16 项视频页桌面回归通过。首次发布失败后，测试使用后台路径重放，同一张卡片的待同步状态清除，人物归属原地更新。
+- 正式 GUI 来自隔离工作树提交 `d74d4ef`，路径为 `G:/picer/artifacts/video-naming-replay-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `00D3A54CEBA1C4A492E91E0BE8C9E5B6FFB2615A3F194ECD8FD96E341C44473F`。主窗口响应与开始菜单入口均已核对。此版本使用已上线的 IndexService。
