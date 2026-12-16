@@ -33,3 +33,8 @@ Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/g
 
 - 12 项核心测试和 8 项桌面回归通过，覆盖导入竞争、待提交视频命名与照片撤销并存，以及人物页焦点和重启恢复。
 - 正式 GUI 来自隔离构建提交 `b49287a`，路径为 `G:/picer/artifacts/photo-undo-order-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `3AC309E7D3CEC4875CA6F46F97180EF01C9CC58F46807191763E151C07783D19`。开始菜单已切换，现用 IndexService 无需升级。
+
+## 连续撤销上线（2026-12-17）
+
+- 13 项核心测试和 2 项照片人物桌面回归通过。补测验证一次撤销仅排除对应回执，仍能找到更早的可撤销操作。
+- 正式 GUI 来自隔离构建提交 `be16f0b`，路径为 `G:/picer/artifacts/photo-multiple-undo-20261216/gui/Picer.App.exe`，应用 DLL SHA-256 为 `8FA17DB48EE62FA550B2987B1C859B39FDB6C589DCDA6879EEFDCCF3737E843F`。主窗口和开始菜单已切换，继续使用现有 IndexService。
