@@ -79,7 +79,17 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
                     }
                     finally { handler.Release.TrySetResult(); }
                     if (remote)
+                    {
                         await WaitUntilAsync(() => !model.StatusText.Contains("后台正在同步", StringComparison.Ordinal));
+                        model.SelectedVideoFace = card;
+                        await model.CreatePersonAndAssignSelectedVideoFacesAsync("视频重试人物");
+                        Assert.True(card.IsNamingPending);
+                        await handler.FirstNamingAttempt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await sync!.ResumeFaceClassificationAsync(database).WaitAsync(TimeSpan.FromSeconds(5));
+                        await WaitUntilAsync(() => !card.IsNamingPending && card.Record.AssignedPersonId == 2);
+                        Assert.Same(card, Assert.Single(model.VideoFaces));
+                        Assert.Equal("视频人物已创建并归类", model.StatusText);
+                    }
                 }
                 catch(Exception exception) { failure=exception; }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
@@ -95,9 +105,25 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
     {
         public TaskCompletionSource Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstNamingAttempt { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _namingAttempts;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/confirm-new-video-durable", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref _namingAttempts) == 1)
+                {
+                    FirstNamingAttempt.TrySetResult();
+                    return new(HttpStatusCode.ServiceUnavailable);
+                }
+                var state = new MetadataEdit("video-face-state", 11, "state",
+                    System.Text.Json.JsonSerializer.Serialize(new FaceManualState(2, "confirmed", "test-model")),
+                    DateTime.UtcNow.ToString("O"), Guid.NewGuid().ToString("N")) { ServerVersion = 2, BaseVersion = 1 };
+                var receipt = new FaceClassificationChangeResult(1, null, [state])
+                    { Person = new(2, "视频重试人物", "", ["视频重试人物"]) };
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(receipt) };
+            }
             Requested.TrySetResult();
             await Release.Task.WaitAsync(cancellationToken);
             var edits = await request.Content!.ReadFromJsonAsync<MetadataEdit[]>(cancellationToken: cancellationToken);

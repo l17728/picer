@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Picer.Core.Video;
@@ -38,6 +39,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     private VideoItemViewModel[] _selectedVideos = [];
     private VideoFaceItemViewModel[] _selectedVideoFaces = [];
     private long _videoFaceReviewRevision;
+    private readonly Dispatcher _videoDispatcher = Dispatcher.CurrentDispatcher;
+    private bool _watchingVideoNaming;
     [ObservableProperty] private VideoItemViewModel? _selectedVideo;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ScanCommand))]
@@ -190,6 +193,12 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     partial void OnSelectedVideoChanged(VideoItemViewModel? value)
     {
+        if (!_watchingVideoNaming && value is not null && _services.SyncClient is { UsesAccountSpace: true } sync)
+        {
+            WeakEventManager<IndexSyncClient, VideoNamingSettlement>.AddHandler(
+                sync, nameof(IndexSyncClient.VideoNamingSettled), OnVideoNamingSettled);
+            _watchingVideoNaming = true;
+        }
         _selectedVideoLoadCancellation?.Cancel();
         _selectedVideoLoadCancellation?.Dispose();
         _selectedVideoLoadCancellation = null;
@@ -681,11 +690,14 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         {
             if (_services.SyncClient is { UsesAccountSpace: true } sync)
             {
-                var operation = await sync.QueueFaceClassificationAsync(repository.Database,
+                await sync.QueueFaceClassificationAsync(repository.Database,
                     new(ids, "create_video_person", NewPersonName: name));
-                foreach (var face in faces) face.IsNamingPending = true;
-                StatusText = $"已记录 {ids.Length} 张视频人脸的新建归类，后台正在同步";
-                _ = CompleteVideoNamingAsync(sync, operation, selected.Record.Id, ids);
+                if (SelectedVideo?.Record.Id == selected.Record.Id)
+                {
+                    foreach (var face in VideoFaces.Where(face => ids.Contains(face.Record.FaceId))) face.IsNamingPending = true;
+                    StatusText = $"已记录 {ids.Length} 张视频人脸的新建归类，后台正在同步";
+                }
+                _ = PublishVideoNamingAsync(sync);
                 return;
             }
             var person = await UiWork.RunDatabaseAsync("VideoPeople.CreateAndAssign",
@@ -702,24 +714,41 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         }
     }
 
-    private async Task CompleteVideoNamingAsync(IndexSyncClient sync, string operation, long videoId, long[] faceIds)
+    private async Task PublishVideoNamingAsync(IndexSyncClient sync)
     {
         try
         {
             await Task.Run(() => sync.ResumeFaceClassificationAsync(repository.Database));
-            var state = await UiWork.ReadSnapshotAsync("VideoPeople.NamingReceipt", repository.Database,
-                reader => reader.GetFaceClassificationState(operation));
-            if (SelectedVideo?.Record.Id != videoId || state is not ("saved" or "review")) return;
-            await RefreshVideoFaceReviewAsync(videoId, faceIds, refreshPeople: state == "saved");
-            await RestoreQueuedVideoNamingAsync(videoId);
-            StatusText = state == "saved" ? "视频人物已创建并归类" : "视频人物新建需要复核，请检查名称或刷新索引";
-            if (state == "saved" && _identityChanged is not null) await _identityChanged();
         }
         catch (Exception exception)
         {
             AppLogger.Warn($"Video face naming synchronization deferred; errorType={exception.GetType().Name}");
             AppServices.QueueRemoteMirrorReconciliation("video face naming deferred");
         }
+    }
+
+    private void OnVideoNamingSettled(object? sender, VideoNamingSettlement settlement)
+    {
+        _ = _videoDispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                if (SelectedVideo is not { } selected) return;
+                await _selectedVideoLoad;
+                var videoId = selected.Record.Id;
+                if (SelectedVideo?.Record.Id != videoId ||
+                    !VideoFaces.Any(face => settlement.FaceIds.Contains(face.Record.FaceId))) return;
+                await RefreshVideoFaceReviewAsync(videoId, settlement.FaceIds.ToArray(), refreshPeople: !settlement.NeedsReview);
+                await RestoreQueuedVideoNamingAsync(videoId);
+                if (SelectedVideo?.Record.Id != videoId) return;
+                StatusText = settlement.NeedsReview ? "视频人物新建需要复核，请检查名称或刷新索引" : "视频人物已创建并归类";
+                if (!settlement.NeedsReview && _identityChanged is not null) await _identityChanged();
+            }
+            catch (Exception exception)
+            {
+                AppLogger.Warn($"Video face naming view refresh deferred; errorType={exception.GetType().Name}");
+            }
+        }));
     }
 
     [RelayCommand]

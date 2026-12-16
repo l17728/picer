@@ -4,6 +4,8 @@
 
 本地图库使用单一 SQLite 事务创建人物并归类。账户图库收到回执后更新当前视频的卡片、分组与人物选项。
 
+后台重试写入回执或复核状态后，同样会通知当前视频页。可见卡片原地更新，切换到其他视频时按当前人脸范围处理通知。
+
 Windows x64 Release 路径为 `G:/picer/artifacts/video-person-naming-20261216/gui/Picer.App.exe`。
 
 ## 验证和上线

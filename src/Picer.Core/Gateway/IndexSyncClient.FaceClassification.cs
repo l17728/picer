@@ -6,10 +6,17 @@ using Picer.Core.People;
 
 namespace Picer.Core.Gateway;
 
+public sealed class VideoNamingSettlement(long[] faceIds, bool needsReview) : EventArgs
+{
+    public IReadOnlyList<long> FaceIds { get; } = faceIds;
+    public bool NeedsReview { get; } = needsReview;
+}
+
 public sealed partial class IndexSyncClient
 {
     private readonly SemaphoreSlim _faceOutboxGate = new(1, 1);
     public bool UsesAccountSpace => accountMode;
+    public event EventHandler<VideoNamingSettlement>? VideoNamingSettled;
 
     public async Task ApplyManualCatalogChangeAsync(PicerDatabase database, ManualCatalogChange change,
         CancellationToken cancellationToken = default) =>
@@ -85,6 +92,7 @@ public sealed partial class IndexSyncClient
                 if (epoch != entry.Epoch)
                 {
                     independent.CompleteFaceClassification(entry.Id, null, needsReview: true);
+                    NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: true);
                     if (entry.Id == requested) throw new InvalidOperationException("照片空间版本已变更，人脸操作需要复核");
                     continue;
                 }
@@ -113,11 +121,13 @@ public sealed partial class IndexSyncClient
                         }
                         independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
                     }, cancellationToken).ConfigureAwait(false);
+                    NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: false);
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.BadRequest or
                     HttpStatusCode.Forbidden or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
                 {
                     independent.CompleteFaceClassification(entry.Id, null, needsReview: true);
+                    NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: true);
                     if (entry.Id == requested) throw;
                     continue;
                 }
@@ -132,6 +142,20 @@ public sealed partial class IndexSyncClient
             return null;
         }
         finally { _faceOutboxGate.Release(); }
+    }
+
+    private void NotifyVideoNamingSettled(string route, string payload, bool needsReview)
+    {
+        if (route != "confirm-new-video" || VideoNamingSettled is not { } listeners) return;
+        try
+        {
+            if (JsonSerializer.Deserialize<FaceClassificationChange>(payload, Json) is { } change)
+                listeners(this, new(change.FaceIds, needsReview));
+        }
+        catch (Exception exception)
+        {
+            Picer.Core.Logging.AppLogger.Warn($"Video naming completion notification failed; errorType={exception.GetType().Name}");
+        }
     }
 
     private async Task<FaceClassificationChangeResult> ApplyFaceClassificationAsync<T>(PicerDatabase database, string path,
