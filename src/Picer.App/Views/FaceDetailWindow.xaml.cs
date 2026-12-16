@@ -29,7 +29,12 @@ public partial class FaceDetailWindow : Window
         _people = people;
         _initialFaceId = initialFaceId;
         Closed += (_, _) => _closed.Cancel();
-        Loaded += async (_, _) => { try { await InitializeAsync(); } catch (Exception exception) { Status.Text = "加载失败：" + exception.Message; } };
+        Loaded += async (_, _) =>
+        {
+            try { await InitializeAsync(); }
+            catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
+            catch (Exception exception) { Status.Text = "加载失败：" + exception.Message; }
+        };
     }
 
     private void CopyFileName_Click(object sender, RoutedEventArgs e)
@@ -47,10 +52,12 @@ public partial class FaceDetailWindow : Window
 
     private async Task InitializeAsync()
     {
-        Status.Text = "正在加载关联照片和人脸…";
-        var people = await UiWork.ReadSnapshotAsync("FaceDetail.People", _repository.Database, reader => new PeopleService(reader).GetAll().ToArray());
-        PersonPicker.ItemsSource = people;
+        Status.Text = "正在加载原图…";
         await LoadPhotoAsync();
+        Status.Text = "原图已显示，正在加载人物和人脸…";
+        var people = await UiWork.ReadSnapshotAsync("FaceDetail.People", _repository.Database,
+            reader => new PeopleService(reader).GetAll().ToArray(), _closed.Token);
+        PersonPicker.ItemsSource = people;
         await RefreshFacesAsync();
         Status.Text = "就绪";
     }
@@ -82,7 +89,8 @@ public partial class FaceDetailWindow : Window
 
     private async Task RefreshFacesAsync()
     {
-        var faces = await UiWork.ReadSnapshotAsync("FaceDetail.Faces", _repository.Database, reader => new VisionAnalysisRepository(reader).GetFaces(_image.Id).Select(face => new FaceDetailItem(face)).ToArray());
+        var faces = await UiWork.ReadSnapshotAsync("FaceDetail.Faces", _repository.Database,
+            reader => new VisionAnalysisRepository(reader).GetFaces(_image.Id).Select(face => new FaceDetailItem(face)).ToArray(), _closed.Token);
         FaceList.ItemsSource = faces;
         FaceCanvas.Children.Clear();
         _rectangles.Clear();
