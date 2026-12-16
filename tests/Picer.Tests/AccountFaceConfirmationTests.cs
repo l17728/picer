@@ -234,6 +234,37 @@ public sealed class AccountFaceConfirmationTests
                 Assert.Equal(suggestedPerson, restoredSuggestion.PersonId);
                 Assert.NotNull(new PeopleService(database).Get(namingResult.Person.Id));
             }
+
+            using (var database = new PicerDatabase(databasePath))
+            {
+                var source = Assert.Single(database.GetSources());
+                new Picer.Core.Video.VideoRepository(database).UpsertMirrored(
+                    new(1, source.Id, Path.Combine(root, "fixture.mp4"), 10, DateTime.UnixEpoch, 10, 100, 100,
+                        null, null, "active"), source.Id);
+                database.UpsertMirroredVideoMetadata(new GatewayMetadata([], [], []) with
+                {
+                    VideoKeyframes = [new(10, 1, 0, "", 0)],
+                    VideoFaces = [new(11, 1, 10, 0, 0, 0, 0, 10, 10, 1, null, null, null, null, null,
+                        null, DateTime.UtcNow.ToString("O")) { ModelVersion = "fixture-model" }]
+                });
+            }
+            var videoNaming = new FaceClassificationChange([11], "create_video_person", NewPersonName: "新建视频人物");
+            const string videoNamingRoute = "confirm-new-video-durable";
+            using var invalidVideo = await PostClassificationAsync(editor, videoNamingRoute,
+                videoNaming with { FaceIds = [11, long.MaxValue] }, Guid.NewGuid().ToString("N"));
+            Assert.Equal(HttpStatusCode.Conflict, invalidVideo.StatusCode);
+            var videoNamingId = Guid.NewGuid().ToString("N");
+            using var namedVideo = await PostClassificationAsync(editor, videoNamingRoute, videoNaming, videoNamingId);
+            namedVideo.EnsureSuccessStatusCode();
+            var videoResult = await namedVideo.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.NotNull(videoResult?.Person);
+            Assert.Contains(videoResult.Edits, edit => edit.Kind == "video-face-state");
+            using var videoReplay = await PostClassificationAsync(editor, videoNamingRoute, videoNaming, videoNamingId);
+            videoReplay.EnsureSuccessStatusCode();
+            var replayedVideo = await videoReplay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            Assert.Equal(videoResult.Person.Id, replayedVideo?.Person?.Id);
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Equal(videoResult.Person.Id, Assert.Single(database.GetAllMirroredVideoFaces()).AssignedPersonId);
         }
         finally
         {

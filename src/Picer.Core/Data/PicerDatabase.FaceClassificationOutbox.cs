@@ -23,10 +23,12 @@ public sealed partial class PicerDatabase
             if (journal.Claim(item.Path) is not { } claimed) continue;
             using var command = Command("""
                 INSERT OR IGNORE INTO face_classification_outbox(operation_id,epoch,route,payload)
-                VALUES($id,$epoch,'classify',$payload)
+                VALUES($id,$epoch,$route,$payload)
                 """);
             command.Parameters.AddWithValue("$id", item.Entry.Id);
             command.Parameters.AddWithValue("$epoch", item.Entry.Epoch);
+            command.Parameters.AddWithValue("$route", item.Entry.Change.Action == "create_video_person"
+                ? "confirm-new-video" : "classify");
             command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(item.Entry.Change, json));
             command.ExecuteNonQuery();
             File.Delete(claimed);
@@ -149,6 +151,23 @@ public sealed partial class PicerDatabase
               AND queued.epoch=(SELECT epoch FROM mirror_checkpoint WHERE id=1)
               AND json_extract(queued.payload,'$.action') IN ('ignore','move','unassign','resolve_conflict','reject','create_person')
             """);
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) result.Add(reader.GetInt64(0));
+        return result;
+    }
+
+    public HashSet<long> GetQueuedVideoPersonFaceIds()
+    {
+        var epoch = GetMirrorCheckpoint()?.Epoch;
+        HashSet<long> result = _isInMemory ? [] : FaceJournal.Read()
+            .Where(item => item.Entry.Epoch == epoch && item.Entry.Change.Action == "create_video_person")
+            .SelectMany(item => item.Entry.Change.FaceIds).ToHashSet();
+        using var command = Command("""
+            SELECT DISTINCT item.value FROM face_classification_outbox queued,
+                json_each(queued.payload,'$.faceIds') item
+            WHERE queued.route='confirm-new-video' AND queued.state IN ('pending','received') AND queued.epoch=$epoch
+            """);
+        command.Parameters.AddWithValue("$epoch", (object?)epoch ?? DBNull.Value);
         using var reader = command.ExecuteReader();
         while (reader.Read()) result.Add(reader.GetInt64(0));
         return result;

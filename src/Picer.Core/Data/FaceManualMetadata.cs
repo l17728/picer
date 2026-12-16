@@ -13,15 +13,18 @@ public sealed record FaceManualState(long? PersonId,string State,string ModelVer
 public sealed partial class PicerDatabase
 {
     public FacePersonNamingResult ConfirmNewPerson(FacePersonNamingRequest request, string epoch, SqliteTransaction transaction,
-        string? durableOperationId = null)
+        string? durableOperationId = null, bool video = false)
     {
         var displayName = request.Name?.Trim();
         if (displayName is null || displayName.Length is < 1 or > 100 || request.FaceIds is null ||
-            request.FaceIds.Length > 5000 || request.FaceIds.Any(id => id <= 0))
+            request.FaceIds.Length > 5000 || request.FaceIds.Any(id => id <= 0) ||
+            video && (durableOperationId is null || request.FaceIds.Length == 0))
             throw new ArgumentException("invalid_face_person_naming");
 
         var faceIds = request.FaceIds.Distinct().Order().ToArray();
         var selected = faceIds.ToHashSet();
+        var stateKind = video ? "video-face-state" : "face-state";
+        var rejectionKind = video ? "video-face-rejection" : "face-rejection";
         // The same request can be retried after the response is lost. Its person
         // edit receipt is committed together with the new person and all faces.
         var operationId = durableOperationId ?? DeviceAuthorization.Digest(JsonSerializer.Serialize(new
@@ -30,14 +33,16 @@ public sealed partial class PicerDatabase
         if (prior is not null)
         {
             var current = GetMetadataEdits(transaction)
-                .Where(edit => edit.Kind == "face-state" && selected.Contains(edit.EntityId)).ToArray();
+                .Where(edit => edit.Kind == stateKind && selected.Contains(edit.EntityId)).ToArray();
             return new(new PersonRecord(prior.EntityId, prior.Value, "", [prior.Value]), current);
         }
 
-        var personId = new PeopleService(this).CreateAndAssignFaces(displayName, faceIds, transaction);
+        var people = new PeopleService(this);
+        var personId = video ? people.CreateAndAssignVideoFaces(displayName, faceIds, transaction)
+            : people.CreateAndAssignFaces(displayName, faceIds, transaction);
         var edits = GetPendingMetadataEdits(transaction).Where(edit =>
             edit.Kind == "person" && edit.EntityId == personId ||
-            edit.Kind is "face-state" or "face-rejection" && selected.Contains(edit.EntityId)).ToList();
+            (edit.Kind == stateKind || edit.Kind == rejectionKind) && selected.Contains(edit.EntityId)).ToList();
         edits.Add(new MetadataEdit("person", personId, "name", displayName, DateTime.UtcNow.ToString("O"), operationId));
         var accepted = AcceptMetadataEditsInTransaction(edits, transaction);
         return new(new PersonRecord(personId, displayName, "", [displayName]), accepted);

@@ -67,7 +67,7 @@ internal sealed class FaceClassificationJournal(string directory)
     {
         lock (WriteGate)
         {
-            var last = Read().LastOrDefault(item => item.Entry.Epoch == epoch);
+            var last = Read().LastOrDefault(item => item.Entry.Epoch == epoch && item.Entry.Change.Action != "create_video_person");
             if (last.Path is null || Path.GetExtension(last.Path) != ".json") return false;
             try { File.Move(last.Path, Path.ChangeExtension(last.Path, ".cancelled")); }
             catch (FileNotFoundException) { return false; }

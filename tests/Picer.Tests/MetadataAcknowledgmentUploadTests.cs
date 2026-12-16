@@ -15,6 +15,7 @@ public sealed class MetadataAcknowledgmentUploadTests
     [InlineData("resolve_conflict", 17L)]
     [InlineData("reject", 17L)]
     [InlineData("create_person", null)]
+    [InlineData("create_video_person", null)]
     public async Task QueuedFaceRemovalIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain(string action, long? personId)
     {
         var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));
@@ -36,23 +37,26 @@ public sealed class MetadataAcknowledgmentUploadTests
                     var change = action == "resolve_conflict"
                         ? new FaceClassificationChange([7], action, personId, ExpectedManualPersonId: 17, ExpectedSuggestedPersonId: 18)
                         : new FaceClassificationChange([7, 8], action, personId,
-                            NewPersonName: action == "create_person" ? "待同步人物" : null);
+                            NewPersonName: action is "create_person" or "create_video_person" ? "待同步人物" : null);
                     id = await client.QueueFaceClassificationAsync(database, change)
                         .WaitAsync(TimeSpan.FromSeconds(10));
                     Assert.Null(database.NextFaceClassification());
                     Assert.True(database.HasStagedFaceClassifications());
                 }
                 long[] expected = action == "resolve_conflict" ? [7] : [7, 8];
-                Assert.Equal(expected, database.GetQueuedFaceRemovalIds().Order());
+                var video = action == "create_video_person";
+                HashSet<long> Pending() => video ? database.GetQueuedVideoPersonFaceIds() : database.GetQueuedFaceRemovalIds();
+                Assert.Equal(expected, Pending().Order());
+                if (video) Assert.Empty(database.GetQueuedFaceRemovalIds());
                 Assert.Equal("pending", database.GetFaceClassificationState(id));
                 database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
                 Assert.True(database.MarkFaceClassificationAttempted(id));
                 database.RecordFaceClassificationReceipt(id, "epoch", new(expected.Length, "undo", [])
                 {
-                    Person = action == "create_person" ? new(17, "待同步人物", "", ["待同步人物"]) : null
+                    Person = action is "create_person" or "create_video_person" ? new(17, "待同步人物", "", ["待同步人物"]) : null
                 });
                 Assert.Equal("received", database.GetFaceClassificationState(id));
-                Assert.Equal(expected.Length, database.GetQueuedFaceRemovalIds().Count);
+                Assert.Equal(expected.Length, Pending().Count);
             }
 
             using var restarted = new PicerDatabase(path);
@@ -60,8 +64,9 @@ public sealed class MetadataAcknowledgmentUploadTests
             await resumed.ResumeFaceClassificationAsync(restarted);
             Assert.Null(restarted.NextFaceClassification());
             Assert.Empty(restarted.GetQueuedFaceRemovalIds());
+            Assert.Empty(restarted.GetQueuedVideoPersonFaceIds());
             Assert.Equal("undo", restarted.GetLastFaceClassificationUndo("epoch"));
-            if (action == "create_person")
+            if (action is "create_person" or "create_video_person")
                 Assert.Equal("待同步人物", new PeopleService(restarted).Get(17)?.DisplayName);
         }
         finally

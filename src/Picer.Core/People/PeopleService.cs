@@ -112,17 +112,7 @@ public sealed partial class PeopleService(PicerDatabase database)
 
     internal long CreateAndAssignFaces(string displayName, IReadOnlyList<long> ids, SqliteTransaction transaction)
     {
-        displayName = NormalizeName(displayName);
-        EnsureDisplayNameAvailable(displayName, transaction: transaction);
-        using var insert = database.Command("""
-            INSERT INTO people(display_name, created_utc, updated_utc)
-            VALUES ($name, $now, $now); SELECT last_insert_rowid();
-            """);
-        insert.Transaction = transaction;
-        insert.Parameters.AddWithValue("$name", displayName);
-        insert.Parameters.AddWithValue("$now", Format(DateTime.UtcNow));
-        var personId = (long)insert.ExecuteScalar()!;
-        AddAliasCore(personId, displayName, transaction);
+        var personId = CreatePersonCore(displayName, transaction);
         foreach (var faceId in ids)
         {
             EnsureFaceExists(faceId, transaction);
@@ -146,6 +136,42 @@ public sealed partial class PeopleService(PicerDatabase database)
             }
             InsertCorrection(faceId, oldPersonId, personId, "create_and_move", transaction);
         }
+        return personId;
+    }
+
+    public PersonRecord CreateAndAssignVideoFaces(string displayName, IReadOnlyList<long> ids)
+    {
+        using var transaction = database.BeginTransaction();
+        var personId = CreateAndAssignVideoFaces(displayName, ids, transaction);
+        transaction.Commit();
+        return Get(personId)!;
+    }
+
+    internal long CreateAndAssignVideoFaces(string displayName, IReadOnlyList<long> ids, SqliteTransaction transaction)
+    {
+        if (ids.Count == 0) throw new ArgumentException("video_face_naming_empty", nameof(ids));
+        var personId = CreatePersonCore(displayName, transaction);
+        foreach (var id in ids.Distinct())
+        {
+            database.RequireOwnedVideoFace(id, transaction);
+            Picer.Core.Video.VideoFaceTimelineService.ConfirmCore(database, id, personId, transaction);
+        }
+        return personId;
+    }
+
+    private long CreatePersonCore(string displayName, SqliteTransaction transaction)
+    {
+        displayName = NormalizeName(displayName);
+        EnsureDisplayNameAvailable(displayName, transaction: transaction);
+        using var insert = database.Command("""
+            INSERT INTO people(display_name, created_utc, updated_utc)
+            VALUES ($name, $now, $now); SELECT last_insert_rowid();
+            """);
+        insert.Transaction = transaction;
+        insert.Parameters.AddWithValue("$name", displayName);
+        insert.Parameters.AddWithValue("$now", Format(DateTime.UtcNow));
+        var personId = (long)insert.ExecuteScalar()!;
+        AddAliasCore(personId, displayName, transaction);
         return personId;
     }
 

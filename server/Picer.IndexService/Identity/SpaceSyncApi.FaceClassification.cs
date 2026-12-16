@@ -53,6 +53,17 @@ public sealed partial class SpaceSyncApi
             }
             if (path == "/api/sync/v2/catalog/edit-durable")
                 return Complete(ApplyManualCatalogChange(database, payload, transaction));
+            if (path == "/api/sync/v2/people/confirm-new-video-durable")
+            {
+                var change = DeviceAuthorization.ReadDocument<FaceClassificationChange>(payload, 256 * 1024);
+                if (change.Action != "create_video_person")
+                    return Results.BadRequest(new { error = "video_face_naming_invalid" });
+                var namingOperation = DeviceAuthorization.Digest($"durable-video-person:{epoch}:{device.DeviceId}:{operationId}")[..32];
+                var naming = database.ConfirmNewPerson(new(change.NewPersonName ?? "", change.FaceIds), epoch,
+                    transaction, namingOperation, video: true);
+                return Complete(new FaceClassificationChangeResult(change.FaceIds.Distinct().Count(), null, naming.Edits)
+                    { Person = naming.Person });
+            }
 
             var people = new PeopleService(database);
             FaceClassificationUndo receipt;

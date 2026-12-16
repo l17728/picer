@@ -249,7 +249,7 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
                 case VideoFaceReviewAction.Confirm when change.PersonId is long person:
                     if (change.RejectedSuggestionId is long suggested && suggested != person)
                         RejectSuggestionCore(change.FaceId, suggested, transaction);
-                    ConfirmCore(change.FaceId, person, transaction);
+                    ConfirmCore(database, change.FaceId, person, transaction);
                     break;
                 case VideoFaceReviewAction.Reject when change.PersonId is long rejected:
                     RejectSuggestionCore(change.FaceId, rejected, transaction);
@@ -265,7 +265,7 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
         transaction.Commit();
     }
 
-    private void ConfirmCore(long videoFaceId, long personId, SqliteTransaction transaction)
+    internal static void ConfirmCore(PicerDatabase database, long videoFaceId, long personId, SqliteTransaction transaction)
     {
         // A manual confirmation supersedes the model's pending suggestion. Keep
         // only the confirmed identity so every UI projection stops presenting

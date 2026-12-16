@@ -408,6 +408,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         if (SelectedVideo?.Record.Id != selected.Record.Id) return;
         PeopleTimelineText = FormatTimeline(timeline);
         PopulateVideoFaces(timeline, people, frames);
+        await RestoreQueuedVideoNamingAsync(selected.Record.Id, cancellationToken);
         Frames.Clear();
         await UiWork.AddInBatchesAsync(frames, frame => Frames.Add(CreateVideoKeyframeItem(frame, details.Video)), cancellationToken, batchSize: 30);
         AppLogger.Info($"Video details loaded from IndexService: video={selected.Record.Id}; frames={frames.Count}; faces={details.Timeline.Count}; elapsedMs={started.ElapsedMilliseconds}");
@@ -553,10 +554,10 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         if (SelectedVideo is null) return [];
         var visibleFaces = VideoFaces.Select(face => face.Record.FaceId).ToHashSet();
         var selected = _selectedVideoFaces
-            .Where(face => visibleFaces.Contains(face.Record.FaceId))
+            .Where(face => visibleFaces.Contains(face.Record.FaceId) && !face.IsNamingPending)
             .ToArray();
         if (selected.Length > 0) return selected;
-        return SelectedVideoFace is { } face && visibleFaces.Contains(face.Record.FaceId)
+        return SelectedVideoFace is { IsNamingPending: false } face && visibleFaces.Contains(face.Record.FaceId)
             ? [face]
             : [];
     }
@@ -608,18 +609,26 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         }
     }
 
-    private async Task RefreshVideoFaceReviewAsync(long videoId, long[] faceIds)
+    private async Task RefreshVideoFaceReviewAsync(long videoId, long[] faceIds, bool refreshPeople = false)
     {
         if (faceTimeline is null || SelectedVideo?.Record.Id != videoId) return;
         try
         {
             var updated = await UiWork.ReadSnapshotAsync("VideoPeople.ReviewProjection", repository.Database,
-                reader => faceTimeline.WithDatabase(reader).GetTimeline(videoId)
-                    .Where(face => faceIds.Contains(face.FaceId)).ToDictionary(face => face.FaceId));
+                reader => (Faces: faceTimeline.WithDatabase(reader).GetTimeline(videoId)
+                    .Where(face => faceIds.Contains(face.FaceId)).ToDictionary(face => face.FaceId),
+                    People: refreshPeople ? new PeopleService(reader).GetNames() : null));
             if (SelectedVideo?.Record.Id != videoId) return;
             var selectedFace = SelectedVideoFace;
             foreach (var item in VideoFaces)
-                if (updated.TryGetValue(item.Record.FaceId, out var face)) item.UpdateReview(face);
+                if (updated.Faces.TryGetValue(item.Record.FaceId, out var face)) item.UpdateReview(face);
+            if (updated.People is { } people)
+            {
+                var selectedPersonId = SelectedVideoPerson?.Id;
+                VideoPeople.Clear();
+                foreach (var person in people) VideoPeople.Add(person);
+                SelectedVideoPerson = people.FirstOrDefault(person => person.Id == selectedPersonId);
+            }
             var timeline = VideoFaces.Select(item => item.Record).ToArray();
             RebuildVideoFaceGroups(timeline);
             if (selectedFace is not null && FilteredVideoFaces.Contains(selectedFace)) SelectedVideoFace = selectedFace;
@@ -631,37 +640,14 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         }
     }
 
-    private async Task SaveVideoFaceIdentitiesAsync(Action save, string message)
+    private async Task RestoreQueuedVideoNamingAsync(long videoId, CancellationToken cancellationToken = default)
     {
-        var selectedFaceId = SelectedVideoFace?.Record.FaceId;
-        var selectedVideoId = SelectedVideo?.Record.Id;
-        try
-        {
-            await UiWork.RunDatabaseAsync(save);
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"视频人物标注保存失败：{exception.Message}";
-            AppLogger.Error("视频人物标注保存失败", exception);
-            return;
-        }
-
-        _services.QueueImmediateRemoteSync("视频人物标注写入");
-        try
-        {
-            if (_identityChanged is not null) await _identityChanged();
-            _selectedVideoFaces = [];
-            await LoadAsync();
-            SelectedVideo = selectedVideoId is null ? null : Videos.FirstOrDefault(video => video.Record.Id == selectedVideoId);
-            await _selectedVideoLoad;
-            SelectedVideoFace = FilteredVideoFaces.FirstOrDefault(face => face.Record.FaceId == selectedFaceId);
-            StatusText = message;
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"视频人物标注已写入本地索引；同步刷新失败：{exception.Message}";
-            AppLogger.Error("视频人物标注写入后刷新失败", exception);
-        }
+        if (_services.SyncClient is not { UsesAccountSpace: true }) return;
+        var pending = await UiWork.ReadSnapshotAsync("VideoPeople.PendingNaming", repository.Database,
+            reader => reader.GetQueuedVideoPersonFaceIds(), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (SelectedVideo?.Record.Id != videoId) return;
+        foreach (var card in VideoFaces) card.IsNamingPending = pending.Contains(card.Record.FaceId);
     }
 
     public async Task AssignVideoFaceToPersonAsync(VideoFaceItemViewModel face, PersonSummary person)
@@ -677,37 +663,62 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         await AssignVideoFaceAsync();
     }
 
-    public async Task CreatePersonAndAssignVideoFaceAsync(VideoFaceItemViewModel face, string name)
+    public Task CreatePersonAndAssignVideoFaceAsync(VideoFaceItemViewModel face, string name)
+        => CreatePersonAndAssignVideoFacesAsync([face], name);
+
+    public Task CreatePersonAndAssignSelectedVideoFacesAsync(string name)
+        => CreatePersonAndAssignVideoFacesAsync(GetSelectedVideoFaces(), name);
+
+    private async Task CreatePersonAndAssignVideoFacesAsync(VideoFaceItemViewModel[] faces, string name)
     {
-        if (peopleService is null || faceTimeline is null) return;
+        if (faces.Length == 0 || peopleService is null || faceTimeline is null || SelectedVideo is not { } selected ||
+            faces.Any(face => face.IsNamingPending || !VideoFaces.Contains(face)))
+        { StatusText = "请选择可编辑的视频人脸"; return; }
+        name = name.Trim();
+        if (name.Length is < 1 or > 100) { StatusText = "人物名称须为 1 至 100 个字符"; return; }
+        var ids = faces.Select(face => face.Record.FaceId).Distinct().ToArray();
         try
         {
-            var person = await UiWork.RunDatabaseAsync(() => peopleService.Create(name));
-            SelectedVideoFace = face;
-            await SaveVideoFaceIdentitiesAsync(() => faceTimeline.Confirm(face.Record.FaceId, person.Id), $"已创建并归入“{person.DisplayName}”");
+            if (_services.SyncClient is { UsesAccountSpace: true } sync)
+            {
+                var operation = await sync.QueueFaceClassificationAsync(repository.Database,
+                    new(ids, "create_video_person", NewPersonName: name));
+                foreach (var face in faces) face.IsNamingPending = true;
+                StatusText = $"已记录 {ids.Length} 张视频人脸的新建归类，后台正在同步";
+                _ = CompleteVideoNamingAsync(sync, operation, selected.Record.Id, ids);
+                return;
+            }
+            var person = await UiWork.RunDatabaseAsync("VideoPeople.CreateAndAssign",
+                () => peopleService.CreateAndAssignVideoFaces(name, ids));
+            StatusText = $"已创建“{person.DisplayName}”并归入 {ids.Length} 张视频人脸";
+            _services.QueueImmediateRemoteSync("视频人物标注写入");
+            await RefreshVideoFaceReviewAsync(selected.Record.Id, ids, refreshPeople: true);
+            if (_identityChanged is not null) _ = _identityChanged();
         }
         catch (Exception exception)
         {
-            StatusText = $"创建人物失败：{exception.Message}";
+            AppLogger.Warn($"Video face naming write failed; errorType={exception.GetType().Name}");
+            StatusText = "新建视频人物未能保存，请检查名称后重试";
         }
     }
 
-
-    public async Task CreatePersonAndAssignSelectedVideoFacesAsync(string name)
+    private async Task CompleteVideoNamingAsync(IndexSyncClient sync, string operation, long videoId, long[] faceIds)
     {
-        var faces = GetSelectedVideoFaces();
-        if (faces.Length == 0 || peopleService is null || faceTimeline is null) { StatusText = "请先选择视频人脸"; return; }
         try
         {
-            var person = await UiWork.RunDatabaseAsync(() => peopleService.Create(name));
-            await SaveVideoFaceIdentitiesAsync(() =>
-            {
-                foreach (var face in faces) faceTimeline.Confirm(face.Record.FaceId, person.Id);
-            }, $"已创建“{person.DisplayName}”并归入 {faces.Length} 张视频人脸");
+            await Task.Run(() => sync.ResumeFaceClassificationAsync(repository.Database));
+            var state = await UiWork.ReadSnapshotAsync("VideoPeople.NamingReceipt", repository.Database,
+                reader => reader.GetFaceClassificationState(operation));
+            if (SelectedVideo?.Record.Id != videoId || state is not ("saved" or "review")) return;
+            await RefreshVideoFaceReviewAsync(videoId, faceIds, refreshPeople: state == "saved");
+            await RestoreQueuedVideoNamingAsync(videoId);
+            StatusText = state == "saved" ? "视频人物已创建并归类" : "视频人物新建需要复核，请检查名称或刷新索引";
+            if (state == "saved" && _identityChanged is not null) await _identityChanged();
         }
         catch (Exception exception)
         {
-            StatusText = $"创建人物失败：{exception.Message}";
+            AppLogger.Warn($"Video face naming synchronization deferred; errorType={exception.GetType().Name}");
+            AppServices.QueueRemoteMirrorReconciliation("video face naming deferred");
         }
     }
 
@@ -1270,7 +1281,10 @@ public sealed partial class VideoFaceItemViewModel(VideoFaceTimelineRecord recor
     }
     public string KeyframePath => Record.KeyframePath;
     public string Timestamp => TimeSpan.FromSeconds(Record.TimestampSeconds).ToString(@"hh\:mm\:ss");
-    public string Identity => Record.AssignmentState switch
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Identity))]
+    private bool _isNamingPending;
+    public string Identity => IsNamingPending ? "新建人物待同步" : Record.AssignmentState switch
     {
         "confirmed" => $"已确认：{Record.AssignedPersonName}",
         "ignored" => "不分类",
