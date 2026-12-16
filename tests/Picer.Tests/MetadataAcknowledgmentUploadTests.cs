@@ -8,8 +8,10 @@ namespace Picer.Tests;
 
 public sealed class MetadataAcknowledgmentUploadTests
 {
-    [Fact]
-    public async Task QueuedIgnoreIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain()
+    [Theory]
+    [InlineData("ignore", null)]
+    [InlineData("move", 17L)]
+    public async Task QueuedFaceRemovalIsRecordedBeforeNetworkAndStoredReceiptResumesWithoutSendingAgain(string action, long? personId)
     {
         var root = Path.Combine(Path.GetTempPath(), "face-receipt-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -20,20 +22,32 @@ public sealed class MetadataAcknowledgmentUploadTests
             using (var client = CreateClient())
             {
                 database.SaveMirrorCheckpoint(new("epoch", 0, 0));
-                var id = await client.QueueFaceClassificationAsync(database, new([7, 8], "ignore"));
-                Assert.Equal(new long[] { 7, 8 }, database.GetQueuedIgnoredFaceIds().Order());
+                string id;
+                using (var writer = database.OpenIndependentConnection())
+                using (var transaction = writer.BeginTransaction())
+                {
+                    using var command = writer.Command("UPDATE mirror_checkpoint SET metadata_revision=metadata_revision WHERE id=1");
+                    command.Transaction = transaction;
+                    command.ExecuteNonQuery();
+                    id = await client.QueueFaceClassificationAsync(database, new([7, 8], action, personId))
+                        .WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Null(database.NextFaceClassification());
+                    Assert.True(database.HasStagedFaceClassifications());
+                }
+                Assert.Equal(new long[] { 7, 8 }, database.GetQueuedFaceRemovalIds().Order());
                 Assert.Equal("pending", database.GetFaceClassificationState(id));
+                database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
                 Assert.True(database.MarkFaceClassificationAttempted(id));
                 database.RecordFaceClassificationReceipt(id, "epoch", new(2, "undo", []));
                 Assert.Equal("received", database.GetFaceClassificationState(id));
-                Assert.Equal(2, database.GetQueuedIgnoredFaceIds().Count);
+                Assert.Equal(2, database.GetQueuedFaceRemovalIds().Count);
             }
 
             using var restarted = new PicerDatabase(path);
             using var resumed = CreateClient();
             await resumed.ResumeFaceClassificationAsync(restarted);
             Assert.Null(restarted.NextFaceClassification());
-            Assert.Empty(restarted.GetQueuedIgnoredFaceIds());
+            Assert.Empty(restarted.GetQueuedFaceRemovalIds());
             Assert.Equal("undo", restarted.GetLastFaceClassificationUndo("epoch"));
         }
         finally

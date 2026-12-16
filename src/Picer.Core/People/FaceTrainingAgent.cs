@@ -8,7 +8,8 @@ public sealed record FaceTrainingAgentResult(bool Passed, int Attempts, Training
 public sealed record FaceTrainingModelResult(string ModelVersion, FaceTrainingAgentResult Result);
 
 /// <summary>统一的人脸训练 Agent：最多九轮，自适应配方，失败制品永不应用。</summary>
-public sealed class FaceTrainingAgent(FaceTrainingSubmissionService submission)
+public sealed class FaceTrainingAgent(FaceTrainingSubmissionService submission,
+    Func<TrainingSubmissionResult, CancellationToken, Task>? saveJob = null)
 {
     public async Task<FaceTrainingAgentResult> RunAsync(FaceTrainingSnapshotResult snapshot,
         IReadOnlyList<(long FaceId, long PersonId, float[] Embedding, string Split)> samples,
@@ -59,12 +60,17 @@ public sealed class FaceTrainingAgent(FaceTrainingSubmissionService submission)
                     submitted.Error ?? "训练提交失败", passedArtifacts, BuildExperienceSummary(passedArtifacts));
                 continue;
             }
+            if (saveJob is not null) await saveJob(submitted, cancellationToken);
             TrainingArtifactData? artifact = null;
-            for (var poll = 0; poll < 120; poll++)
+            var previousStatus = submitted;
+            var monitorStarted = System.Diagnostics.Stopwatch.StartNew();
+            while (monitorStarted.Elapsed < TimeSpan.FromMinutes(2))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await Task.Delay(1000, cancellationToken);
+                await Task.Delay(TimeSpan.FromSeconds(previousStatus.Status == "recoverable" ? 5 : 1), cancellationToken);
                 var status = await submission.PollAsync(submitted.JobId, cancellationToken);
+                if (saveJob is not null && status != previousStatus) await saveJob(status, cancellationToken);
+                previousStatus = status;
                 progress?.Report($"训练 Agent：第 {attempt}/{maxAttempts} 次，{status.Stage ?? status.Status} {status.Progress}%");
                 if (status.Status is "failed" or "canceled") break;
                 if (status.Status == "completed" && status.ArtifactId is not null)
@@ -75,6 +81,9 @@ public sealed class FaceTrainingAgent(FaceTrainingSubmissionService submission)
             }
             if (artifact is null)
             {
+                if (!TrainingJobStateMachine.IsTerminal(previousStatus.Status))
+                    return new(passedArtifacts.Count > 0, attempt, best,
+                        "原训练作业仍在等待结果，已保存任务编号供继续查询", passedArtifacts, BuildExperienceSummary(passedArtifacts));
                 if (attempt == maxAttempts) return new(passedArtifacts.Count > 0, attempt, best,
                     "训练任务未生成制品", passedArtifacts, BuildExperienceSummary(passedArtifacts));
                 continue;

@@ -85,6 +85,7 @@ public partial class MainWindow : Window
             return;
         }
         await _mainVm.InitializeAsync();
+        _ = _mainVm.ResumeInterruptedIndexAsync();
         ((App)Application.Current).StartLegacyRemoteKeyframeMigrationAfterInitialLoad();
         ((App)Application.Current).StartColdStartSynchronizationAfterInitialLoad();
         if (!ShouldCheckLocalRuntime(AppServices.ServiceMode, System.IO.File.Exists(AppPaths.BackendConfigPath)))
@@ -424,6 +425,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _mainVm?.PauseIndexOnClose();
         CloseRelayIndex();
         base.OnClosed(e);
     }

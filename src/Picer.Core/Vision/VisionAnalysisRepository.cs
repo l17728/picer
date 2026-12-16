@@ -15,7 +15,11 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             INSERT INTO face_training_jobs(job_id,endpoint,status,stage,progress,artifact_id,error,updated_utc)
             VALUES($id,$endpoint,$status,$stage,$progress,$artifact,$error,$updated)
             ON CONFLICT(job_id) DO UPDATE SET endpoint=excluded.endpoint,status=excluded.status,stage=excluded.stage,
-              progress=excluded.progress,artifact_id=excluded.artifact_id,error=excluded.error,updated_utc=excluded.updated_utc
+              progress=MAX(face_training_jobs.progress,excluded.progress),
+              artifact_id=COALESCE(excluded.artifact_id,face_training_jobs.artifact_id),
+              error=excluded.error,updated_utc=excluded.updated_utc
+            WHERE face_training_jobs.endpoint=excluded.endpoint
+              AND (face_training_jobs.status IN ('queued','running','recoverable') OR face_training_jobs.status=excluded.status)
             """);
         command.Parameters.AddWithValue("$id", jobId); command.Parameters.AddWithValue("$endpoint", endpoint);
         command.Parameters.AddWithValue("$status", status); command.Parameters.AddWithValue("$stage", stage);
@@ -26,7 +30,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<(string JobId, string Endpoint, string Status, string Stage, int Progress, string? ArtifactId)> GetActiveTrainingJobs()
     {
-        using var command = database.Command("SELECT job_id,endpoint,status,stage,progress,artifact_id FROM face_training_jobs WHERE status IN ('queued','running') ORDER BY updated_utc");
+        using var command = database.Command("SELECT job_id,endpoint,status,stage,progress,artifact_id FROM face_training_jobs WHERE status IN ('queued','running','recoverable') ORDER BY updated_utc");
         using var reader = command.ExecuteReader(); var result = new List<(string,string,string,string,int,string?)>();
         while (reader.Read()) result.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
         return result;

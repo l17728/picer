@@ -1,0 +1,84 @@
+using System.Text.Json;
+using Picer.Core.People;
+
+namespace Picer.Core.Data;
+
+internal sealed record StagedFaceClassification(string Id, string Epoch, FaceClassificationChange Change);
+
+internal sealed class FaceClassificationJournal(string directory)
+{
+    private static readonly object WriteGate = new();
+
+    public string Append(string epoch, FaceClassificationChange change)
+    {
+        lock (WriteGate)
+        {
+            Directory.CreateDirectory(directory);
+            var id = Guid.NewGuid().ToString("N");
+            var latest = Directory.EnumerateFiles(directory).Where(IsEntry)
+                .Select(path => long.Parse(Path.GetFileNameWithoutExtension(path).AsSpan(0, 19)))
+                .DefaultIfEmpty().Max();
+            var sequence = Math.Max(DateTime.UtcNow.Ticks, latest + 1);
+            var name = Path.Combine(directory, $"{sequence:D19}-{id}");
+            var temporary = name + ".tmp";
+            try
+            {
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(output, new StagedFaceClassification(id, epoch, change));
+                    output.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, name + ".json");
+                return id;
+            }
+            finally { File.Delete(temporary); }
+        }
+    }
+
+    public IReadOnlyList<(string Path, StagedFaceClassification Entry)> Read()
+    {
+        if (!Directory.Exists(directory)) return [];
+        var rows = new List<(string, StagedFaceClassification)>();
+        foreach (var path in Directory.EnumerateFiles(directory).Where(IsEntry).Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (JsonSerializer.Deserialize<StagedFaceClassification>(stream) is { } entry) rows.Add((path, entry));
+            }
+            catch (FileNotFoundException) { }
+        }
+        return rows;
+    }
+
+    public string? Claim(string path)
+    {
+        if (Path.GetExtension(path) == ".sending") return path;
+        var claimed = Path.ChangeExtension(path, ".sending");
+        try
+        {
+            File.Move(path, claimed);
+            return claimed;
+        }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    public bool CancelLast(string epoch)
+    {
+        lock (WriteGate)
+        {
+            var last = Read().LastOrDefault(item => item.Entry.Epoch == epoch);
+            if (last.Path is null || Path.GetExtension(last.Path) != ".json") return false;
+            try { File.Move(last.Path, Path.ChangeExtension(last.Path, ".cancelled")); }
+            catch (FileNotFoundException) { return false; }
+            return true;
+        }
+    }
+
+    private static bool IsEntry(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        return Path.GetExtension(path) is ".json" or ".sending"
+            && name.Length == 52 && name[19] == '-' && long.TryParse(name.AsSpan(0, 19), out _);
+    }
+}

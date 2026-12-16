@@ -300,11 +300,11 @@ public sealed class FaceTrainingSubmissionService : IDisposable
     {
         try
         {
-            var response = await _client.GetAsync($"api/face-training/jobs/{jobId}", ct);
+            using var response = await _client.GetAsync($"api/face-training/jobs/{Uri.EscapeDataString(jobId)}", ct);
             if (!response.IsSuccessStatusCode)
-                return new TrainingSubmissionResult(jobId, "failed", null, $"查询失败：{response.StatusCode}");
+                return new TrainingSubmissionResult(jobId, "recoverable", null, $"暂时无法查询训练状态：{response.StatusCode}");
             var data = await response.Content.ReadFromJsonAsync<JsonElement>(Json, ct);
-            var status = data.GetProperty("status").GetString() ?? "unknown";
+            var status = TrainingJobStateMachine.Normalize(data.GetProperty("status").GetString());
             var artifactId = data.TryGetProperty("artifactId", out var art) && art.ValueKind == JsonValueKind.String
                 ? art.GetString() : null;
             var error = data.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.String
@@ -315,9 +315,10 @@ public sealed class FaceTrainingSubmissionService : IDisposable
                 ? progressValue.GetInt32() : 0;
             return new TrainingSubmissionResult(jobId, status, artifactId, error, stage, progress);
         }
-        catch (Exception exception)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or TimeoutException or OperationCanceledException)
         {
-            return new TrainingSubmissionResult(jobId, "failed", null, exception.Message);
+            return new TrainingSubmissionResult(jobId, "recoverable", null, "暂时无法查询训练状态");
         }
     }
 

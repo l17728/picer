@@ -1104,7 +1104,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanRunLocalIndex))]
     private async Task StartIndexAsync() => await RunIndexAsync(await UiWork.ReadSnapshotAsync("Index.Sources", _db, reader => reader.GetSources()));
 
-    private async Task RunIndexAsync(IReadOnlyList<SourceFolder> sources)
+    private static IndexScanCheckpointStore CreateLocalScanCheckpoint() =>
+        new(Path.Combine(AppPaths.DataRoot, "local-index-scan.pending.json"));
+
+    public async Task ResumeInterruptedIndexAsync()
+    {
+        if (!CanRunLocalIndex() || _services.Storage.Scheme != "local") return;
+        try
+        {
+            var sources = await UiWork.ReadSnapshotAsync("Index.ResumeSources", _db, reader => reader.GetSources());
+            var remaining = await Task.Run(() => CreateLocalScanCheckpoint().Load(sources));
+            if (remaining.Count > 0) await RunIndexAsync(remaining, resume: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            AppLogger.Warn($"Index scan checkpoint could not be opened; errorType={exception.GetType().Name}");
+            StatusText = "未能读取上次扫描进度";
+        }
+    }
+
+    private bool _indexCanceledByUser;
+
+    public void PauseIndexOnClose() => _indexCts?.Cancel();
+
+    private async Task RunIndexAsync(IReadOnlyList<SourceFolder> sources, bool resume = false)
     {
         if (!CanRunLocalIndex())
         {
@@ -1115,7 +1138,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         using var operation = AppLogger.BeginOperation("index.run", ("sourceCount", sources.Count));
         IsIndexing = true;
         IsBusy = true;
+        _indexCanceledByUser = false;
         _indexCts = new CancellationTokenSource();
+        var checkpoint = _services.Storage.Scheme == "local" ? CreateLocalScanCheckpoint() : null;
+        var remaining = sources.ToList();
         try
         {
             if (sources.Count == 0)
@@ -1125,7 +1151,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
 
             ClearOutput();
-            AppendOutput("开始索引...");
+            AppendOutput(resume ? "继续上次未完成的扫描..." : "开始索引...");
+            if (checkpoint is not null)
+                await Task.Run(() => checkpoint.Save(remaining));
 
             var progress = new Progress<IndexProgress>(p =>
             {
@@ -1138,8 +1166,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var total = new IndexResult(0, 0, 0, 0);
             foreach (var source in sources)
             {
-                if (_indexCts.Token.IsCancellationRequested) break;
+                _indexCts.Token.ThrowIfCancellationRequested();
+                if (checkpoint is not null && !await Task.Run(() => Directory.Exists(source.Path)))
+                {
+                    AppendOutput("一个来源暂不可用，已保留其扫描进度");
+                    continue;
+                }
                 var r = await _engine.IndexSourceAsync(source, progress, _indexCts.Token);
+                if (r.Scanned == r.Indexed + r.Skipped)
+                {
+                    remaining.Remove(source);
+                    if (checkpoint is not null)
+                        await Task.Run(() => checkpoint.Save(remaining));
+                }
                 total = total with
                 {
                     Scanned = total.Scanned + r.Scanned,
@@ -1150,8 +1189,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
 
             AppendOutput($"完成：扫描 {total.Scanned}，新增 {total.Indexed}，跳过 {total.Skipped}，缺失 {total.MarkedMissing}");
-            StatusText = $"索引完成 — 扫描 {total.Scanned}，新增 {total.Indexed}";
-            ProgressValue = 100;
+            StatusText = remaining.Count == 0
+                ? $"索引完成 — 扫描 {total.Scanned}，新增 {total.Indexed}"
+                : $"有 {remaining.Count} 个来源未完成" + (checkpoint is null ? "" : "，已保留扫描进度");
+            if (remaining.Count == 0) ProgressValue = 100;
             await ReloadSourcesAsync();
             LoadImages();
             LoadDirectoryTreeCommand.Execute(null);
@@ -1164,21 +1205,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             _ = EnrichLocationHierarchyAsync();
 
-            if (total.MarkedMissing > 0)
+            if (total.MarkedMissing > 0 && !resume)
                 await HandleMissingAsync();
         }
         catch (OperationCanceledException)
         {
-            operation.Cancel("user-canceled");
-            StatusText = "索引已取消；已完成的记录仍然有效。";
-            AppendOutput("用户取消了索引任务");
+            operation.Cancel(_indexCanceledByUser ? "user-canceled" : "window-closed");
+            if (_indexCanceledByUser)
+            {
+                if (checkpoint is not null) await Task.Run(checkpoint.Clear);
+                StatusText = "索引已取消，已完成的记录仍然有效。";
+                AppendOutput("用户取消了索引任务");
+            }
         }
         catch (Exception ex)
         {
             operation.Fail(ex);
             StatusText = $"索引失败：{ex.Message}";
             AppendOutput($"索引失败：{ex}");
-            MessageBox.Show($"索引未完成：{ex.Message}", "索引失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!resume) MessageBox.Show($"索引未完成：{ex.Message}", "索引失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1190,7 +1235,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand(CanExecute = nameof(CanCancelIndex))]
-    private void CancelIndex() => _indexCts?.Cancel();
+    private void CancelIndex()
+    {
+        _indexCanceledByUser = true;
+        _indexCts?.Cancel();
+    }
 
     private bool CanCancelIndex() => IsIndexing && _indexCts is not null;
 

@@ -89,13 +89,6 @@ public partial class App : Application
             LogInfo("正在初始化 AppServices...");
             AppServices.Initialize();
             LogInfo($"AppServices 初始化完成；serviceMode={AppServices.ServiceMode}; syncClient={(AppServices.SyncClient is null ? "未配置" : "已配置")}; gateway={AppServices.Gateway.GetType().Name}");
-            if (!AppServices.ServiceMode)
-            {
-                var recovery = new Picer.Core.People.TrainingJobRecoveryService(AppServices.VisionRepository, AppServices.CreateTrainingSubmissionService);
-                var recoveryTasks = recovery.ResumeAsync().GetAwaiter().GetResult();
-                _ = Task.WhenAll(recoveryTasks);
-                LogInfo($"已恢复后台训练任务监控：{recoveryTasks.Count} 个");
-            }
         }
         catch (Exception ex)
         {
@@ -166,6 +159,20 @@ public partial class App : Application
         // First-page reads and cold mirror bootstrap use the same SQLite DB.
         // Starting both at once can starve the initial catalog reads for minutes.
         if (Interlocked.Exchange(ref _coldStartSyncStarted, 1) != 0) return;
+        if (AppServices.TrainingServiceEndpoint is { Length: > 0 } endpoint)
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var recovery = new Picer.Core.People.TrainingJobRecoveryService(AppServices.VisionRepository,
+                        AppServices.CreateTrainingSubmissionService, endpoint);
+                    var tasks = await recovery.ResumeAsync(_coldStartSyncCts.Token).ConfigureAwait(false);
+                    LogInfo($"已恢复后台训练任务监控：{tasks.Count} 个");
+                    await Task.WhenAll(tasks).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception exception) { LogInfo($"训练任务监控暂未恢复，类型={exception.GetType().Name}"); }
+            });
         if (AppServices.ContinuousSyncEnabled &&
             (AppServices.ServiceMode || AppServices.SyncClient is not null || AppServices.LocalSpaceSyncConfigured))
             _coldStartSync = Task.Run(() => ColdStartSynchronizationAsync(_coldStartSyncCts.Token));

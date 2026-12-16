@@ -70,7 +70,7 @@ public static partial class AppServices
                    OR EXISTS(SELECT 1 FROM metadata_edits WHERE server_version=0 AND kind IN ('person','tag-link','album-link'))
             """);
         using var reader = query.ExecuteReader();
-        return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1)) : default;
+        return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1) || connection.HasStagedFaceClassifications()) : default;
     }
 
     private static async Task RunRemoteMirrorReconciliationAsync()

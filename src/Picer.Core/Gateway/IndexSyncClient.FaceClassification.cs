@@ -29,11 +29,17 @@ public sealed partial class IndexSyncClient
             .ConfigureAwait(false);
 
     public Task<string> QueueFaceClassificationAsync(PicerDatabase database, FaceClassificationChange change,
-        CancellationToken cancellationToken = default) =>
-        PersistFaceClassificationAsync(database, "classify", change with
+        CancellationToken cancellationToken = default)
+    {
+        if (!accountMode || !canWrite) throw new UnauthorizedAccessException("此设备没有照片空间的编辑权限");
+        return Task.Run(() =>
         {
-            FaceIds = change.FaceIds.Distinct().Order().ToArray()
+            using var independent = database.OpenIndependentConnection();
+            var epoch = independent.GetMirrorCheckpoint()?.Epoch ?? throw new InvalidOperationException("请先刷新照片空间索引");
+            return independent.StageFaceClassification(epoch,
+                change with { FaceIds = change.FaceIds.Distinct().Order().ToArray() });
         }, cancellationToken);
+    }
 
     private async Task<FaceClassificationChangeResult> EnqueueFaceClassificationAsync<T>(PicerDatabase database, string route,
         T request, CancellationToken cancellationToken)
@@ -70,9 +76,11 @@ public sealed partial class IndexSyncClient
         try
         {
             using var independent = database.OpenIndependentConnection();
-            while (independent.NextFaceClassification() is { } entry)
+            while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                independent.ImportStagedFaceClassifications(Json, cancellationToken);
+                if (independent.NextFaceClassification() is not { } entry) break;
                 if (independent.GetMirrorCheckpoint()?.Epoch is not { } epoch) return null;
                 if (epoch != entry.Epoch)
                 {

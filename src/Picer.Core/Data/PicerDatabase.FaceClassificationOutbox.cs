@@ -6,6 +6,33 @@ namespace Picer.Core.Data;
 
 public sealed partial class PicerDatabase
 {
+    private FaceClassificationJournal FaceJournal => new(DatabasePath + ".face-journal");
+
+    internal string StageFaceClassification(string epoch, FaceClassificationChange change) =>
+        FaceJournal.Append(epoch, change);
+
+    public bool HasStagedFaceClassifications() => !_isInMemory && FaceJournal.Read().Count > 0;
+
+    internal void ImportStagedFaceClassifications(JsonSerializerOptions json, CancellationToken token)
+    {
+        if (_isInMemory) return;
+        var journal = FaceJournal;
+        foreach (var item in journal.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (journal.Claim(item.Path) is not { } claimed) continue;
+            using var command = Command("""
+                INSERT OR IGNORE INTO face_classification_outbox(operation_id,epoch,route,payload)
+                VALUES($id,$epoch,'classify',$payload)
+                """);
+            command.Parameters.AddWithValue("$id", item.Entry.Id);
+            command.Parameters.AddWithValue("$epoch", item.Entry.Epoch);
+            command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(item.Entry.Change, json));
+            command.ExecuteNonQuery();
+            File.Delete(claimed);
+        }
+    }
+
     private void MigrateFaceClassificationOutbox()
     {
         using var transaction = BeginTransaction();
@@ -109,17 +136,19 @@ public sealed partial class PicerDatabase
         return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<FaceClassificationChangeResult>(json) : null;
     }
 
-    public HashSet<long> GetQueuedIgnoredFaceIds()
+    public HashSet<long> GetQueuedFaceRemovalIds()
     {
+        var epoch = GetMirrorCheckpoint()?.Epoch;
+        HashSet<long> result = _isInMemory ? [] : FaceJournal.Read().Where(item =>
+            item.Entry.Epoch == epoch && item.Entry.Change.Action is "ignore" or "move").SelectMany(item => item.Entry.Change.FaceIds).ToHashSet();
         using var command = Command("""
             SELECT DISTINCT item.value FROM face_classification_outbox queued,
                 json_each(queued.payload,'$.faceIds') item
             WHERE queued.route='classify' AND queued.state IN ('pending','received')
               AND queued.epoch=(SELECT epoch FROM mirror_checkpoint WHERE id=1)
-              AND json_extract(queued.payload,'$.action')='ignore'
+              AND json_extract(queued.payload,'$.action') IN ('ignore','move')
             """);
         using var reader = command.ExecuteReader();
-        var result = new HashSet<long>();
         while (reader.Read()) result.Add(reader.GetInt64(0));
         return result;
     }
@@ -138,11 +167,13 @@ public sealed partial class PicerDatabase
     {
         using var command = Command("SELECT state FROM face_classification_outbox WHERE operation_id=$id");
         command.Parameters.AddWithValue("$id", id);
-        return command.ExecuteScalar() as string;
+        return command.ExecuteScalar() as string
+            ?? (!_isInMemory && FaceJournal.Read().Any(item => item.Entry.Id == id) ? "pending" : null);
     }
 
     public string? GetLastFaceClassificationUndo(string epoch)
     {
+        if (HasStagedFaceClassifications()) return null;
         using var command = Command("""
             SELECT undo_token FROM face_classification_outbox
             WHERE epoch=$epoch AND state='saved' AND undo_token IS NOT NULL
@@ -158,6 +189,7 @@ public sealed partial class PicerDatabase
 
     public bool CancelLastUnsentFaceClassification(string epoch)
     {
+        if (!_isInMemory && FaceJournal.CancelLast(epoch)) return true;
         using var command = Command("""
             UPDATE face_classification_outbox SET state='canceled'
             WHERE seq=(SELECT MAX(seq) FROM face_classification_outbox WHERE epoch=$epoch AND state IN ('saved','pending','received')
@@ -176,6 +208,7 @@ public sealed partial class PicerDatabase
 
     private (int Pending, int Review) GetManualOperationQueueCounts(bool catalog)
     {
+        var staged = catalog || _isInMemory ? 0 : FaceJournal.Read().Count;
         using var command = Command("""
             SELECT count(*) FILTER (WHERE state IN ('pending','received')),count(*) FILTER (WHERE state='review')
             FROM face_classification_outbox
@@ -184,7 +217,7 @@ public sealed partial class PicerDatabase
         command.Parameters.AddWithValue("$catalog", catalog);
         using var reader = command.ExecuteReader();
         reader.Read();
-        return (reader.GetInt32(0), reader.GetInt32(1));
+        return (reader.GetInt32(0) + staged, reader.GetInt32(1));
     }
 
     public void ApplyManualCatalogReceipt(FaceClassificationChangeResult receipt)

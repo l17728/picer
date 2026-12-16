@@ -74,6 +74,19 @@ public sealed class IndexEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task IndexSource_UnavailableRootDoesNotMarkIndexedPhotosMissing()
+    {
+        AddFile("photos/a.jpg", 0x41, 100);
+        var source = new SourceFolder { Path = Path.Combine(_dataDir, "photos") };
+        var engine = CreateEngine();
+        await engine.IndexSourceAsync(source);
+        Directory.Move(source.Path, Path.Combine(_dataDir, "detached"));
+
+        await Assert.ThrowsAsync<IOException>(() => engine.IndexSourceAsync(source));
+        Assert.Equal(ImageStatus.Active, Assert.Single(_db!.GetImages(includeMissing: true)).Status);
+    }
+
+    [Fact]
     public async Task IndexSource_DuplicatesAreSkipped_NextRun()
     {
         AddFile("photos/a.jpg", 0x41, 100);

@@ -34,6 +34,7 @@ public sealed class IndexEngine
 
     private async Task<IndexResult> IndexSourceCoreAsync(SourceFolder source, IProgress<IndexProgress>? progress, CancellationToken ct)
     {
+        EnsureLocalRootAvailable();
         var dbSource = _db.AddSource(source.Path);
         AppLogger.Info($"开始索引源: {source.Path} (ID={dbSource.Id})");
         progress?.Report(new IndexProgress("扫描文件", 0, 0, source.Path));
@@ -41,6 +42,8 @@ public sealed class IndexEngine
         var files = (await _storage.EnumerateFilesAsync(source.Path, ct).ConfigureAwait(false))
             .Where(f => SupportedFormats.IsSupported(f.Key))
             .ToList();
+        ct.ThrowIfCancellationRequested();
+        EnsureLocalRootAvailable();
         AppLogger.Info($"扫描到 {files.Count} 个支持格式的文件");
 
         var existing = _db.GetImages(dbSource.Id);
@@ -142,6 +145,12 @@ public sealed class IndexEngine
         progress?.Report(new IndexProgress("更新连拍照片组", 1, 1, $"{burstGroups} 组"));
         AppLogger.Info($"索引完成: 扫描 {files.Count}, 新增 {indexed}, 跳过 {skipped}, 缺失 {gone.Count}");
         return new IndexResult(files.Count, indexed, skipped, gone.Count);
+
+        void EnsureLocalRootAvailable()
+        {
+            if (_storage.Scheme == "local" && !Directory.Exists(source.Path))
+                throw new IOException("索引来源当前不可用。");
+        }
     }
 
     private async Task<PreparedImage> PrepareImageAsync(long sourceId, StorageFileInfo file, ImageRecord? existing, CancellationToken ct)

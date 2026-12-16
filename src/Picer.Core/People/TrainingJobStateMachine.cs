@@ -6,9 +6,9 @@ public static class TrainingJobStateMachine
     private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> Transitions =
         new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["queued"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queued", "running", "canceled", "failed", "recoverable" },
+            ["queued"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queued", "running", "completed", "canceled", "failed", "recoverable" },
             ["running"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "running", "completed", "failed", "canceled", "recoverable" },
-            ["recoverable"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queued", "running", "canceled", "failed" },
+            ["recoverable"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queued", "running", "completed", "canceled", "failed", "recoverable" },
             ["completed"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "completed" },
             ["failed"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "failed", "queued" },
             ["canceled"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "canceled", "queued" }

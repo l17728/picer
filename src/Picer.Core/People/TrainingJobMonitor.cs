@@ -11,24 +11,31 @@ public sealed class TrainingJobMonitor
         string jobId,
         IProgress<TrainingJobProgress>? progress = null,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<TrainingSubmissionResult, CancellationToken, Task>? onStatus = null,
+        string initialStatus = "queued")
     {
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(timeout ?? TimeSpan.FromHours(1));
         var token = timeoutSource.Token;
-        var elapsed = TimeSpan.Zero;
-        var previousStatus = "queued";
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var previousStatus = TrainingJobStateMachine.Normalize(initialStatus);
+        TrainingSubmissionResult? previousResult = null;
+        var delay = TimeSpan.FromSeconds(1);
         while (true)
         {
-            await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
-            elapsed += TimeSpan.FromSeconds(1);
+            await Task.Delay(delay, token).ConfigureAwait(false);
             var result = await _submission.PollAsync(jobId, token).ConfigureAwait(false);
             var currentStatus = TrainingJobStateMachine.Normalize(result.Status);
             if (!TrainingJobStateMachine.CanTransition(previousStatus, currentStatus))
                 throw new InvalidOperationException($"训练任务状态非法跃迁：{previousStatus} -> {currentStatus}");
             previousStatus = currentStatus;
-            progress?.Report(new TrainingJobProgress(jobId, result.Status, elapsed));
-            if (result.Status is "completed" or "failed" or "canceled") return result;
+            if (result != previousResult && onStatus is not null)
+                await onStatus(result, token).ConfigureAwait(false);
+            previousResult = result;
+            progress?.Report(new TrainingJobProgress(jobId, result.Status, started.Elapsed));
+            if (TrainingJobStateMachine.IsTerminal(currentStatus)) return result;
+            delay = TimeSpan.FromSeconds(currentStatus == "recoverable" ? 5 : 1);
         }
     }
 }
