@@ -15,3 +15,5 @@ Windows x64 严格 Release 构建位于 G:/picer/artifacts/two-stage-face-202612
 账户图库的「移回待分类」及冲突人脸确认现沿用前台独立日志和后台回执。冲突确认仍随操作保留原人工归属和自动建议的预期编号，由服务端校验；若建议在其他设备变更，则由待复核状态引导刷新。返回待分类、已命名和不分类页面时，加载阶段也会叠加尚未完成的本机日志，避免旧快照将卡片再次显示。
 
 原版本的 50 项扩展回归全部通过。新 Windows x64 Release 构建位于 G:/picer/artifacts/face-review-two-stage-20261216/gui/Picer.App.exe，应用 DLL 的 SHA-256 为 6DDE4092CE65539DBEE75D652D2393E3D9467A2236F02CB9173E696D63A0CA50。沿用 schema 95 和现有生产接口。
+
+本轮六项相关回归及严格 Release 构建通过。正式 GUI 已切换到 face-review-two-stage 构建，主窗口正常响应，开始菜单已更新。生产检查只核对窗口和入口，操作重放与冲突校验在隔离回归中验证。
