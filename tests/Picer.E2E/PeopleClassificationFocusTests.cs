@@ -58,6 +58,9 @@ public sealed class PeopleClassificationFocusTests
                     await sync.ResumeFaceClassificationAsync(database);
                     await WaitForFacesAsync(viewModel, 3);
                     Assert.Contains(viewModel.DisplayedFaces, face => face.FaceId == first.FaceId);
+                    using var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    while (!viewModel.StatusText.Contains("需要复核", StringComparison.Ordinal))
+                        await Task.Delay(20, statusTimeout.Token);
                     Assert.Contains("需要复核", viewModel.StatusText);
                     completion.SetResult();
                 }
