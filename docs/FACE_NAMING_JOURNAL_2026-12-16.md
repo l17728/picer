@@ -6,6 +6,8 @@ IndexService 在同一事务中创建人物、更新人脸归属并写入操作�
 
 未发送时按 Ctrl+Z 可取消整条操作。服务端已完成时，Ctrl+Z 恢复人脸的原归属并保留已创建的人物。仍使用数据库 schema 95。
 
+照片人脸队列收到终态回执后通知已打开的人物页，后台重试与首次提交使用同一路径更新列表。需要复核时解除待同步隐藏并显示提示。刷新沿用当前分类视图和原有选择规则。
+
 Windows x64 Release 路径为 `G:/picer/artifacts/face-naming-journal-20261216/gui/Picer.App.exe`。
 
 - Windows x64 Release DLL SHA-256 为 71F8F37CB88A1CD7222B084A78C5E80E66BF1459A225D8DEC6BC51C6B994A626。

@@ -8,8 +8,8 @@ public sealed partial class PicerDatabase
 {
     private FaceClassificationJournal FaceJournal => new(DatabasePath + ".face-journal");
 
-    internal string StageFaceClassification(string epoch, FaceClassificationChange change) =>
-        FaceJournal.Append(epoch, change);
+    internal string StageFaceClassification(string epoch, FaceClassificationChange change, Guid? operationId = null) =>
+        FaceJournal.Append(epoch, change, operationId);
 
     public bool HasStagedFaceClassifications() => !_isInMemory && FaceJournal.Read().Count > 0;
 

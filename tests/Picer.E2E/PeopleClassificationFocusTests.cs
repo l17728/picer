@@ -34,9 +34,12 @@ public sealed class PeopleClassificationFocusTests
                     using var handler = new PeopleSnapshotHandler();
                     using var client = new HttpClient(handler) { BaseAddress = new Uri("https://picer.test/") };
                     using var gateway = new HttpIndexGateway(client);
+                    using var sync = new IndexSyncClient(client, accountMode: true);
+                    database.SaveMirrorCheckpoint(new("photos", 0, 0));
                     using var viewModel = new PeopleViewModel(database, people, repository, null,
                         new FaceThumbnailService(Path.Combine(root, "thumbs")), new FaceSuggestionEngine(repository, people),
-                        new UnknownFaceClusterer(repository), null, services: new ClientServices { ServiceMode = true, Gateway = gateway });
+                        new UnknownFaceClusterer(repository), null,
+                        services: new ClientServices { ServiceMode = true, Gateway = gateway, SyncClient = sync });
                     await viewModel.RefreshPageCommand.ExecuteAsync(null);
                     var first = Assert.Single(viewModel.DisplayedFaces);
                     viewModel.SelectedDisplayedFace = first;
@@ -48,6 +51,14 @@ public sealed class PeopleClassificationFocusTests
                     Assert.Equal(new long[] { 1, 2 }, viewModel.DisplayedFaces.Select(face => face.FaceId));
                     Assert.Same(first, viewModel.DisplayedFaces[0]);
                     Assert.Same(first, viewModel.SelectedDisplayedFace);
+
+                    await viewModel.IgnoreFacesAsync([first]);
+                    Assert.DoesNotContain(viewModel.DisplayedFaces, face => face.FaceId == first.FaceId);
+                    await handler.FirstPublish.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await sync.ResumeFaceClassificationAsync(database);
+                    await WaitForFacesAsync(viewModel, 3);
+                    Assert.Contains(viewModel.DisplayedFaces, face => face.FaceId == first.FaceId);
+                    Assert.Contains("需要复核", viewModel.StatusText);
                     completion.SetResult();
                 }
                 catch (Exception exception) { completion.SetException(exception); }
@@ -68,9 +79,18 @@ public sealed class PeopleClassificationFocusTests
     private sealed class PeopleSnapshotHandler : HttpMessageHandler
     {
         public int Requests { get; private set; }
+        public TaskCompletionSource FirstPublish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _publishAttempts;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Post)
+            {
+                Assert.Equal("/api/sync/v2/people/classify-durable", request.RequestUri!.AbsolutePath);
+                var firstAttempt = Interlocked.Increment(ref _publishAttempts) == 1;
+                if (firstAttempt) FirstPublish.TrySetResult();
+                return Task.FromResult(new HttpResponseMessage(firstAttempt ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Conflict));
+            }
             Assert.Equal("/api/gateway/v1/people?view=pending&limit=5000", request.RequestUri!.PathAndQuery);
             var faces = Enumerable.Range(1, ++Requests).Select(id => new UnassignedFaceRecord(id, id,
                 $"{id}.jpg", null, 0, new NormalizedFaceBox(0, 0, 1, 1), 1)).ToArray();

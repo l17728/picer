@@ -12,11 +12,19 @@ public sealed class VideoNamingSettlement(long[] faceIds, bool needsReview) : Ev
     public bool NeedsReview { get; } = needsReview;
 }
 
+public sealed class PhotoClassificationSettlement(string operationId, bool needsReview, int changed) : EventArgs
+{
+    public string OperationId { get; } = operationId;
+    public bool NeedsReview { get; } = needsReview;
+    public int Changed { get; } = changed;
+}
+
 public sealed partial class IndexSyncClient
 {
     private readonly SemaphoreSlim _faceOutboxGate = new(1, 1);
     public bool UsesAccountSpace => accountMode;
     public event EventHandler<VideoNamingSettlement>? VideoNamingSettled;
+    public event EventHandler<PhotoClassificationSettlement>? PhotoClassificationSettled;
 
     public async Task ApplyManualCatalogChangeAsync(PicerDatabase database, ManualCatalogChange change,
         CancellationToken cancellationToken = default) =>
@@ -36,7 +44,7 @@ public sealed partial class IndexSyncClient
             .ConfigureAwait(false);
 
     public Task<string> QueueFaceClassificationAsync(PicerDatabase database, FaceClassificationChange change,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Guid? operationId = null)
     {
         if (!accountMode || !canWrite) throw new UnauthorizedAccessException("此设备没有照片空间的编辑权限");
         return Task.Run(() =>
@@ -44,7 +52,7 @@ public sealed partial class IndexSyncClient
             using var independent = database.OpenIndependentConnection();
             var epoch = independent.GetMirrorCheckpoint()?.Epoch ?? throw new InvalidOperationException("请先刷新照片空间索引");
             return independent.StageFaceClassification(epoch,
-                change with { FaceIds = change.FaceIds.Distinct().Order().ToArray() });
+                change with { FaceIds = change.FaceIds.Distinct().Order().ToArray() }, operationId);
         }, cancellationToken);
     }
 
@@ -93,6 +101,7 @@ public sealed partial class IndexSyncClient
                 {
                     independent.CompleteFaceClassification(entry.Id, null, needsReview: true);
                     NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: true);
+                    NotifyPhotoClassificationSettled(entry.Route, entry.Id, needsReview: true, changed: 0);
                     if (entry.Id == requested) throw new InvalidOperationException("照片空间版本已变更，人脸操作需要复核");
                     continue;
                 }
@@ -122,12 +131,14 @@ public sealed partial class IndexSyncClient
                         independent.CompleteFaceClassification(entry.Id, result.UndoToken, needsReview: false, result.Changed);
                     }, cancellationToken).ConfigureAwait(false);
                     NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: false);
+                    NotifyPhotoClassificationSettled(entry.Route, entry.Id, needsReview: false, result.Changed);
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.BadRequest or
                     HttpStatusCode.Forbidden or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
                 {
                     independent.CompleteFaceClassification(entry.Id, null, needsReview: true);
                     NotifyVideoNamingSettled(entry.Route, entry.Payload, needsReview: true);
+                    NotifyPhotoClassificationSettled(entry.Route, entry.Id, needsReview: true, changed: 0);
                     if (entry.Id == requested) throw;
                     continue;
                 }
@@ -155,6 +166,16 @@ public sealed partial class IndexSyncClient
         catch (Exception exception)
         {
             Picer.Core.Logging.AppLogger.Warn($"Video naming completion notification failed; errorType={exception.GetType().Name}");
+        }
+    }
+
+    private void NotifyPhotoClassificationSettled(string route, string operationId, bool needsReview, int changed)
+    {
+        if (route != "classify") return;
+        try { PhotoClassificationSettled?.Invoke(this, new(operationId, needsReview, changed)); }
+        catch (Exception exception)
+        {
+            Picer.Core.Logging.AppLogger.Warn($"Photo classification completion notification failed; errorType={exception.GetType().Name}");
         }
     }
 

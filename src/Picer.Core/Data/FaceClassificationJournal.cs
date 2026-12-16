@@ -9,12 +9,12 @@ internal sealed class FaceClassificationJournal(string directory)
 {
     private static readonly object WriteGate = new();
 
-    public string Append(string epoch, FaceClassificationChange change)
+    public string Append(string epoch, FaceClassificationChange change, Guid? operationId = null)
     {
         lock (WriteGate)
         {
             Directory.CreateDirectory(directory);
-            var id = Guid.NewGuid().ToString("N");
+            var id = (operationId ?? Guid.NewGuid()).ToString("N");
             var latest = Directory.EnumerateFiles(directory).Where(IsEntry)
                 .Select(path => long.Parse(Path.GetFileNameWithoutExtension(path).AsSpan(0, 19)))
                 .DefaultIfEmpty().Max();

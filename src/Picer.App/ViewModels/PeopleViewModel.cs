@@ -16,6 +16,7 @@ using Picer.Core.Models;
 using Picer.App.Views;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Picer.App.Infrastructure;
 using Picer.Core.Security;
 using Picer.Core.Video;
@@ -32,6 +33,11 @@ public sealed record FaceTrainingHistoryOption(string ArtifactId, string ModelVe
 public partial class PeopleViewModel : ObservableObject, IDisposable
 {
     private readonly ClientServices _services;
+    private readonly Dispatcher _peopleDispatcher = Dispatcher.CurrentDispatcher;
+    private readonly Dictionary<string, TaskCompletionSource<PhotoClassificationFeedback?>> _photoClassificationFeedback = [];
+    private bool _disposed;
+
+    private sealed record PhotoClassificationFeedback(long Revision, string SavedMessage, Action? Audit);
     private static long _faceMoveOperationId;
     private readonly PicerDatabase _database;
     private readonly PeopleService _peopleService;
@@ -90,6 +96,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         _unknownFaceClusterer = unknownFaceClusterer;
         _unavailableReason = unavailableReason;
         DisplayedFaces.CollectionChanged += OnDisplayedFacesChanged;
+        if (_services.SyncClient is { UsesAccountSpace: true } sync)
+            WeakEventManager<IndexSyncClient, PhotoClassificationSettlement>.AddHandler(
+                sync, nameof(IndexSyncClient.PhotoClassificationSettled), OnPhotoClassificationSettled);
     }
 
     private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap);
@@ -2470,7 +2479,13 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 using var connection = _database.OpenIndependentConnection();
                 var epoch = connection.GetMirrorCheckpoint()?.Epoch;
                 canceledUnsent = epoch is not null && connection.CancelLastUnsentFaceClassification(epoch);
-                if (!canceledUnsent)
+                if (canceledUnsent)
+                {
+                    foreach (var key in _photoClassificationFeedback.Keys.Where(key =>
+                        connection.GetFaceClassificationState(key) is null or "canceled").ToArray())
+                        _photoClassificationFeedback.Remove(key);
+                }
+                else
                 {
                     var token = epoch is null ? null : connection.GetLastFaceClassificationUndo(epoch);
                     if (token is null)
@@ -2593,12 +2608,17 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     {
         if (!_services.ServiceMode || _services.SyncClient is not { UsesAccountSpace: true } sync) return false;
         var count = change.FaceIds.Length;
-        string queuedOperation;
+        var operationId = Guid.NewGuid();
+        var key = operationId.ToString("N");
+        var feedback = new TaskCompletionSource<PhotoClassificationFeedback?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _photoClassificationFeedback.Add(key, feedback);
         StatusText = $"正在记录 {count} 张人脸的分类操作…";
         _pendingLocalClassificationWrites++;
-        try { queuedOperation = await sync.QueueFaceClassificationAsync(_database, change); }
+        try { await sync.QueueFaceClassificationAsync(_database, change, operationId: operationId); }
         catch (Exception exception)
         {
+            _photoClassificationFeedback.Remove(key);
+            feedback.TrySetResult(null);
             AppLogger.Warn($"People classification queue write failed; errorType={exception.GetType().Name}");
             StatusText = "人脸分类未能写入本机队列，请重试";
             return true;
@@ -2608,9 +2628,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             NewPersonName = "";
         var revision = ++_faceClassificationSequence;
         _queuedRemovalInView.UnionWith(change.FaceIds);
-        _ = CompleteQueuedClassificationAsync(sync, queuedOperation, change.FaceIds, revision, savedMessage, audit);
         RemoveFacesFromCurrentView(change.FaceIds);
         StatusText = $"已保存 {count} 张人脸的操作，后台正在同步";
+        feedback.TrySetResult(new(revision, savedMessage, audit));
+        _ = PublishQueuedClassificationAsync(sync);
         AppLogger.Info($"People classification queued locally: action={change.Action}; requested={count}");
         return true;
     }
@@ -2624,42 +2645,45 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             }, cancellationToken)
             : Task.FromResult(new HashSet<long>());
 
-    private async Task CompleteQueuedClassificationAsync(IndexSyncClient sync, string operationId, long[] faceIds,
-        long revision, string savedMessage, Action? audit)
+    private async Task PublishQueuedClassificationAsync(IndexSyncClient sync)
     {
-        (string? State, int Changed) outcome;
         try
         {
             await Task.Run(() => sync.ResumeFaceClassificationAsync(_database));
-            outcome = await Task.Run(() =>
-            {
-                using var reader = _database.OpenIndependentConnection();
-                return (reader.GetFaceClassificationState(operationId),
-                    reader.GetSavedFaceClassification(operationId)?.Changed ?? 0);
-            });
         }
         catch (Exception exception)
         {
             AppLogger.Warn($"People queued classification deferred; errorType={exception.GetType().Name}");
             AppServices.QueueRemoteMirrorReconciliation("remote mirror sync failed");
-            return;
         }
-        _queuedRemovalInView.ExceptWith(faceIds);
-        try { await RefreshAsync(); }
-        catch (OperationCanceledException) { return; }
-        catch (Exception exception)
+    }
+
+    private void OnPhotoClassificationSettled(object? sender, PhotoClassificationSettlement settlement)
+    {
+        _ = _peopleDispatcher.BeginInvoke(new Action(async () =>
         {
-            AppLogger.Warn($"People queued classification view refresh deferred; errorType={exception.GetType().Name}");
-            return;
-        }
-        if (revision == _faceClassificationSequence && outcome.State is "saved" or "review")
-            StatusText = outcome.State == "review" ? "人脸分类需要复核，请查看重新刷新的列表"
-                : outcome.Changed == 0 ? "所选人脸已是该分类" : savedMessage;
-        if (outcome.State == "saved" && audit is not null)
-        {
-            try { await UiWork.RunDatabaseAsync("People.AuditQueuedClassification", audit); }
-            catch (Exception exception) { AppLogger.Warn($"People classification audit deferred; errorType={exception.GetType().Name}"); }
-        }
+            if (_disposed) return;
+            var feedback = _photoClassificationFeedback.Remove(settlement.OperationId, out var entry) ? await entry.Task : null;
+            if (_disposed) return;
+            if (!settlement.NeedsReview && feedback?.Audit is { } audit)
+            {
+                try { await UiWork.RunDatabaseAsync("People.AuditQueuedClassification", audit); }
+                catch (Exception exception) { AppLogger.Warn($"People classification audit deferred; errorType={exception.GetType().Name}"); }
+            }
+            if (_disposed || !_isLoaded && feedback is null) return;
+            var revision = _faceClassificationSequence;
+            try { await RefreshAsync(); }
+            catch (OperationCanceledException) { return; }
+            catch (Exception exception)
+            {
+                AppLogger.Warn($"People queued classification view refresh deferred; errorType={exception.GetType().Name}");
+                return;
+            }
+            if (_disposed || revision != _faceClassificationSequence || feedback is not null && feedback.Revision != revision) return;
+            StatusText = settlement.NeedsReview ? "人脸分类需要复核，请查看重新刷新的列表"
+                : settlement.Changed == 0 ? "所选人脸已是该分类"
+                : feedback?.SavedMessage ?? "后台人脸分类已同步";
+        }));
     }
 
     [RelayCommand]
@@ -3003,6 +3027,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        _photoClassificationFeedback.Clear();
         _analysisCancellation?.Cancel();
         _analysisCancellation?.Dispose();
         _organizeGate.Dispose();
