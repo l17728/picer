@@ -2197,9 +2197,8 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             .ToDictionary(group => group.Key, group => group.Select(face => face.Record.SuggestedPersonId).FirstOrDefault());
         var faceIds = expandedFaces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
-        RemoveFacesFromCurrentView(faceIds);
-        AppLogger.Info($"FaceMove #{operationId}: UI removed {faceIds.Length} faces in {stopwatch.ElapsedMilliseconds} ms; target={person.Id}");
-        StatusText = $"正在后台将 {faceIds.Length} 张人脸移到“{person.DisplayName}”…";
+        AppLogger.Info($"FaceMove #{operationId}: requested={faceIds.Length}; cluster={SelectedCandidateCluster?.Record.Id}");
+        StatusText = $"正在保存 {faceIds.Length} 张人脸的归类，确认后移出列表…";
         try
         {
             var changed = await TryApplyReversibleClassificationAsync(new(faceIds, "move", person.Id));
@@ -2210,15 +2209,17 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 await PublishConfirmedFacesAsync(faceIds);
                 changed = result.Changed;
             }
+            RemoveFacesFromCurrentView(faceIds);
+            AppLogger.Info($"FaceMove #{operationId}: saved={changed}; elapsedMs={stopwatch.ElapsedMilliseconds}");
+            _ = RefreshPendingSummaryAsync();
+            StatusText = $"已归入“{person.DisplayName}”：新移动 {changed} 张，原本已归类 {faceIds.Length - changed} 张";
             await UiWork.RunDatabaseAsync("People.AuditFaceMove", () =>
             {
                 foreach (var fid in faceIds)
                     AuditFaceAction("reclassify", fid, person.Id, sourceByFace.GetValueOrDefault(fid),
                         sourceByFace.GetValueOrDefault(fid) is not null ? "false_positive" : null);
             });
-            _ = RefreshPendingSummaryAsync();
             await RefreshPeopleDropdownAsync(person.Id);
-            StatusText = $"已同步到“{person.DisplayName}”：新移动 {changed} 张，原本已归类 {faceIds.Length - changed} 张";
         }
         catch (Exception exception)
         {
@@ -2427,22 +2428,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             .ToDictionary(group => group.Key, group => group.Select(face => face.Record.SuggestedPersonId).FirstOrDefault());
         var faceIds = expandedFaces.Select(face => face.FaceId).Distinct().ToArray();
         if (faceIds.Length == 0) return;
-        RemoveFacesFromCurrentView(faceIds);
-        StatusText = $"正在将 {faceIds.Length} 张人脸移到不分类…";
+        StatusText = $"正在保存 {faceIds.Length} 张人脸的不分类标记，确认后移出列表…";
         var changed = 0;
         try
         {
             if (await TryApplyReversibleClassificationAsync(new(faceIds, "ignore")) is int reversibleChanged)
             {
+                RemoveFacesFromCurrentView(faceIds);
+                _ = RefreshPendingSummaryAsync();
+                StatusText = reversibleChanged == 0 ? "所选人脸已在不分类"
+                    : $"已将 {reversibleChanged} 张人脸移到不分类，可按 Ctrl+Z 撤销";
                 await UiWork.RunDatabaseAsync("People.AuditIgnoreFaces", () =>
                 {
                     foreach (var faceId in faceIds)
                         AuditFaceAction("ignore", faceId, null, sourceByFace.GetValueOrDefault(faceId),
                             sourceByFace.GetValueOrDefault(faceId) is not null ? "false_positive" : "unknown_person");
                 });
-                _ = RefreshPendingSummaryAsync();
-                StatusText = reversibleChanged == 0 ? "所选人脸已在不分类"
-                    : $"已将 {reversibleChanged} 张人脸移到不分类，可按 Ctrl+Z 撤销";
                 return;
             }
             changed = (await UiWork.RunDatabaseAsync("IgnoreFaces", () =>
@@ -2457,6 +2458,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var missing = faceIds.Where(faceId => !verified.Contains(faceId)).ToArray();
             if (missing.Length > 0)
                 throw new InvalidOperationException($"数据库复核失败，仍有 {missing.Length} 张人脸未进入不分类");
+            RemoveFacesFromCurrentView(faceIds);
             _services.QueueImmediateRemoteSync("人脸标记不分类");
             _ = RefreshPendingSummaryAsync();
             StatusText = changed == 0
