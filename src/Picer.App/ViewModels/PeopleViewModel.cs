@@ -845,23 +845,33 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var cancellation = _pageLoadCancellation = new CancellationTokenSource();
         var modelVersion = SelectedFaceModelVersion;
         var showPendingFaces = loadFaces && DisplayedCollectionKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned;
-        var snapshot = _services.ServiceMode
-            ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(showPendingFaces ? "pending" : "summary",
-                modelVersion, limit: showPendingFaces ? 5000 : 1, cancellationToken: cancellation.Token)
-            : await UiWork.ReadSnapshotAsync("People.Refresh", _database, connection =>
-            {
-                var reader = new VisionAnalysisRepository(connection);
-                return new GatewayPeopleBrowseSnapshot(
-                    new PeopleService(connection).GetAll().ToArray(),
-                    showPendingFaces ? reader.GetUnassignedFaces(5000, modelVersion).ToArray() : [],
-                    reader.GetCandidateClusters(modelVersion).ToArray(),
-                    reader.GetSuggestedPersonGroups(modelVersion).ToArray(),
-                    reader.GetFaceWorkQueueCounts(modelVersion),
-                    string.IsNullOrWhiteSpace(modelVersion) ? new FacePartitionCounts(0, 0, 0, 0, 0, 0) : reader.GetFacePartitionCounts(modelVersion),
-                    reader.GetIgnoredFaceCount(), reader.GetSummary(),
-                    string.IsNullOrWhiteSpace(modelVersion) ? [] : reader.GetFaceTrainingHistory(modelVersion));
-            }, cancellation.Token);
-        cancellation.Token.ThrowIfCancellationRequested();
+        GatewayPeopleBrowseSnapshot snapshot;
+        long classificationAtRead;
+        while (true)
+        {
+            await _faceClassificationGate.WaitAsync(cancellation.Token);
+            _faceClassificationGate.Release();
+            classificationAtRead = _faceClassificationSequence;
+            snapshot = _services.ServiceMode
+                ? await _services.Gateway.GetPeopleBrowseSnapshotAsync(showPendingFaces ? "pending" : "summary",
+                    modelVersion, limit: showPendingFaces ? 5000 : 1, cancellationToken: cancellation.Token)
+                : await UiWork.ReadSnapshotAsync("People.Refresh", _database, connection =>
+                {
+                    var reader = new VisionAnalysisRepository(connection);
+                    return new GatewayPeopleBrowseSnapshot(
+                        new PeopleService(connection).GetAll().ToArray(),
+                        showPendingFaces ? reader.GetUnassignedFaces(5000, modelVersion).ToArray() : [],
+                        reader.GetCandidateClusters(modelVersion).ToArray(),
+                        reader.GetSuggestedPersonGroups(modelVersion).ToArray(),
+                        reader.GetFaceWorkQueueCounts(modelVersion),
+                        string.IsNullOrWhiteSpace(modelVersion) ? new FacePartitionCounts(0, 0, 0, 0, 0, 0) : reader.GetFacePartitionCounts(modelVersion),
+                        reader.GetIgnoredFaceCount(), reader.GetSummary(),
+                        string.IsNullOrWhiteSpace(modelVersion) ? [] : reader.GetFaceTrainingHistory(modelVersion));
+                }, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (classificationAtRead == _faceClassificationSequence && _pendingFaceClassifications == 0) break;
+            AppLogger.Info($"People workflow refresh retried: revisionAtRead={classificationAtRead}; revisionAfterRead={_faceClassificationSequence}; pending={_pendingFaceClassifications}");
+        }
         _ignoredFaceCount = snapshot.IgnoredCount;
         _unassignedFaceCount = snapshot.WorkQueue.Unassigned;
         AppLogger.Info($"People refresh snapshot: model={modelVersion}; faces={snapshot.Faces.Count}; candidates={snapshot.Clusters.Count}; suggestedGroups={snapshot.SuggestedGroups.Count}; partition={snapshot.Partition.Total}/{snapshot.Partition.Ignored}/{snapshot.Partition.Named}/{snapshot.Partition.Suggested}/{snapshot.Partition.Candidate}/{snapshot.Partition.Unassigned}");
@@ -878,6 +888,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             : snapshot.SuggestedGroups.Prepend(new SuggestedPersonGroupRecord(0, "冲突人脸", [], IsAssignmentConflict: true)).ToArray();
         var snapshotCluster = snapshot.Clusters.FirstOrDefault(value => value.Id == selectedCluster?.Record.Id);
         var snapshotGroup = suggestedGroups.FirstOrDefault(value => value.PersonId == selectedSuggestedGroup?.Record.PersonId);
+        if (selectedCluster is not null || selectedSuggestedGroup is not null)
+        {
+            AppLogger.Info($"People workflow refresh: revision={classificationAtRead}; view={displayedKind}; cluster={selectedCluster?.Record.Id}; candidateBefore={selectedCluster?.FaceCount}; candidateFromSnapshot={snapshotCluster?.Faces.Count ?? 0}; suggestedBefore={selectedSuggestedGroup?.FaceCount}; suggestedFromSnapshot={snapshotGroup?.Faces.Count ?? 0}");
+        }
         var keepCluster = loadFaces && displayedKind == DisplayedFaceCollectionKind.CandidateCluster
             && selectedCluster is not null && SameFaces(selectedCluster.Faces, snapshotCluster?.Faces);
         var keepGroup = loadFaces && displayedKind == DisplayedFaceCollectionKind.SuggestedGroup
@@ -2319,33 +2333,55 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         => await IgnoreFacesAsync([face]);
 
     private readonly SemaphoreSlim _faceClassificationGate = new(1, 1);
+    private long _faceClassificationSequence;
+    private int _pendingFaceClassifications;
     private FaceClassificationUndo? _localClassificationUndo;
     private string? _remoteClassificationUndo;
 
     private async Task<int?> TryApplyReversibleClassificationAsync(FaceClassificationChange change)
     {
+        var operation = ++_faceClassificationSequence;
+        _pendingFaceClassifications++;
+        AppLogger.Info($"People classification started: operation={operation}; action={change.Action}; requested={change.FaceIds.Length}; view={DisplayedCollectionKind}; cluster={SelectedCandidateCluster?.Record.Id}; serviceMode={_services.ServiceMode}");
         await _faceClassificationGate.WaitAsync();
         try
         {
             if (_services.ServiceMode)
             {
-                if (_services.SyncClient is not { UsesAccountSpace: true } sync) return null;
+                if (_services.SyncClient is not { UsesAccountSpace: true } sync)
+                {
+                    AppLogger.Info($"People classification fallback: operation={operation}; reason=no-account-sync");
+                    return null;
+                }
                 FaceClassificationChangeResult result;
                 try { result = await sync.ClassifyFacesAsync(_database, change); }
                 catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
+                    AppLogger.Info($"People classification fallback: operation={operation}; reason=endpoint-unavailable");
                     return null;
                 }
+                AppLogger.Info($"People classification acknowledged: operation={operation}; changed={result.Changed}");
                 if (result.UndoToken is not null) _remoteClassificationUndo = result.UndoToken;
                 return result.Changed;
             }
             var receipt = await UiWork.RunDatabaseAsync("People.ApplyClassification",
                 () => _peopleService.ApplyClassificationChange(change));
+            AppLogger.Info($"People classification saved locally: operation={operation}; changed={receipt.Changed}");
             if (receipt.Changed > 0) _localClassificationUndo = receipt;
             _services.QueueImmediateRemoteSync("人脸分类");
             return receipt.Changed;
         }
-        finally { _faceClassificationGate.Release(); }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"People classification failed: operation={operation}; errorType={exception.GetType().Name}");
+            throw;
+        }
+        finally
+        {
+            _pendingFaceClassifications--;
+            AppLogger.Info($"People classification finished: operation={operation}; pending={_pendingFaceClassifications}");
+            _faceClassificationGate.Release();
+        }
     }
 
     public async Task UndoFaceClassificationAsync()
@@ -2745,6 +2781,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var items = await BuildBurstAwareFaceItemsAsync(faces, cancellationToken);
             await UiWork.AddInBatchesAsync(items, item =>
             {
+                if (!cluster.Faces.Any(face => face.FaceId == item.FaceId)) return;
                 SelectedClusterFaces.Add(item);
                 DisplayedFaces.Add(item);
                 QueueDisplayedFaceThumbnail(item, cancellationToken);
