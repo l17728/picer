@@ -19,7 +19,7 @@ public static class SemanticEngine
     private static List<Tag> GetTags(PicerDatabase db, SqliteTransaction? transaction)
     {
         using var cmd = db.Command("SELECT * FROM tags ORDER BY name");
-        cmd.Transaction = transaction;
+        if (transaction is not null) cmd.Transaction = transaction;
         var tags = new List<Tag>();
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -268,7 +268,7 @@ public static class SemanticEngine
     public static Tag? FindTag(PicerDatabase db, string name, SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("SELECT id, name, created_utc FROM tags WHERE name = $n");
-        cmd.Transaction = transaction;
+        if (transaction is not null) cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name);
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? new Tag { Id = reader.GetInt64(0), Name = reader.GetString(1), CreatedUtc = Parse(reader.GetString(2)) } : null;
@@ -277,7 +277,7 @@ public static class SemanticEngine
     public static Album? FindAlbumByName(PicerDatabase db, string name, SqliteTransaction? transaction = null)
     {
         using var cmd = db.Command("SELECT id, name, creator_id, created_utc, description FROM albums WHERE name = $n");
-        cmd.Transaction = transaction;
+        if (transaction is not null) cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$n", name);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;

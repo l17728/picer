@@ -79,10 +79,11 @@ public partial class SemanticViewModel : ObservableObject
             if (snapshot.Queue.Pending > 0 || snapshot.Queue.Review > 0)
                 StatusText += $" · 待提交 {snapshot.Queue.Pending} / 需复核 {snapshot.Queue.Review}";
         }
-        catch
+        catch (Exception exception)
         {
             Interlocked.Exchange(ref _initialized, 0);
-            throw;
+            AppLogger.Error("Tag and album initial load failed", exception);
+            StatusText = "标签与相册加载失败，请刷新后重试";
         }
         finally { IsBusy = false; }
     }

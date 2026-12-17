@@ -8,6 +8,22 @@ public sealed class DatabaseReadSnapshotTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "picer-read-snapshot-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void CatalogReadsKeepThePinnedTransaction()
+    {
+        using var writer = CreateDatabase();
+        var tag = Picer.Core.Search.SemanticEngine.AddTag(writer, "fixture");
+        var album = Picer.Core.Search.SemanticEngine.AddAlbum(writer, "fixture");
+
+        writer.ReadSnapshot(reader =>
+        {
+            Assert.Equal(tag.Id, Assert.Single(Picer.Core.Search.SemanticEngine.GetTags(reader)).Id);
+            Assert.Equal(tag.Id, Picer.Core.Search.SemanticEngine.FindTag(reader, tag.Name)?.Id);
+            Assert.Equal(album.Id, Picer.Core.Search.SemanticEngine.FindAlbumByName(reader, album.Name)?.Id);
+            return true;
+        });
+    }
+
+    [Fact]
     public void SnapshotRemainsConsistentAcrossWriterCommitAndNextReadSeesCommit()
     {
         using var writer = CreateDatabase();
