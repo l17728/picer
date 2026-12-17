@@ -37,7 +37,8 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
                     AppLogger.Info($"Media block received; bytes={count}; queueMs={queueMs}; transferMs={timer.ElapsedMilliseconds - queueMs}; attempt={attempt}");
                     return bytes;
                 }
-                catch (Exception exception) when (attempt < 1 && !ct.IsCancellationRequested && exception is HttpRequestException or IOException)
+                catch (Exception exception) when (attempt < 1 && !ct.IsCancellationRequested
+                    && exception is HttpRequestException or IOException or OperationCanceledException)
                 { await Task.Delay(150, ct).ConfigureAwait(false); }
             }
         }

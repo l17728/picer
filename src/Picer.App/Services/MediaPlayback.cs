@@ -76,6 +76,7 @@ public static class MediaPlayback
         ParallelMediaReader? reader = null;
         Process? process = null;
         Window? window = null;
+        var stage = video ? "video-metadata" : "photo-original";
         try
         {
         var panel = new StackPanel { Margin = new Thickness(20) };
@@ -102,6 +103,7 @@ public static class MediaPlayback
             reader = info?.SupportsStreaming == true ? new ParallelMediaReader((IRangeMediaGateway)gateway, id, video, info, settings.Connections) : null;
             if (video && VideoPlayerPolicy.ShouldStream(settings.Mode, kind, reader is not null, executable.Length > 0))
             {
+                stage = "video-stream";
                 proxy = await VideoPlaybackProxy.StartAsync(reader!, stop.Token);
                 status.Text = "正在尝试流式播放；如果画面无法播放，可切换为下载。";
                 fallback.IsEnabled = true;
@@ -126,6 +128,7 @@ public static class MediaPlayback
             var identity = $"{(gateway as HttpIndexGateway)?.MediaCacheScope ?? gateway.GetType().Name}:video:"
                 + (hash is { Length: 64 } ? hash : $"{id}:{version}");
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+            stage = "video-download";
             var path = await Cache.Value.GetAsync(key, extension, hash, async (target, token) =>
             {
                 if (reader is not null) await reader.DownloadAsync(target, token);
@@ -140,13 +143,16 @@ public static class MediaPlayback
                     { if (output.Length + read > 20L * 1024 * 1024 * 1024) throw new IOException("媒体超过缓存容量。"); await output.WriteAsync(buffer.AsMemory(0, read), token); }
                 }
             }, stop.Token);
+            stage = "video-player-launch";
             Launch(string.IsNullOrWhiteSpace(settings.Executable) ? "" : executable, path, kind)?.Dispose();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception exception)
         {
+            Picer.Core.Logging.AppLogger.Warn($"Media playback failed; stage={stage}; type={exception.GetType().Name}");
             var detail = exception switch
             {
+                OperationCanceledException => "远程媒体读取超时，请重试。",
                 System.Net.Http.HttpRequestException { StatusCode: { } code } => $"HTTP {(int)code}",
                 InvalidDataException => exception.Message,
                 _ => exception.GetType().Name

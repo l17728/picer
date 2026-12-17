@@ -207,6 +207,24 @@ public sealed class MediaStreamingTests
         Assert.Equal(4, gateway.Requests);
     }
 
+    [Fact]
+    public async Task PlayerRangeRetriesTransportTimeoutWhileSessionIsActive()
+    {
+        var attempts = 0;
+        var gateway = new FakeRangeGateway
+        {
+            BeforeRead = _ => Interlocked.Increment(ref attempts) == 1
+                ? Task.FromException(new TaskCanceledException("Transport timed out"))
+                : Task.CompletedTask
+        };
+        await using var reader = new ParallelMediaReader(gateway, 1, true, await gateway.GetMediaInfoAsync(1, true));
+        using var output = new MemoryStream();
+        await reader.CopyRangeAsync(output, 0, 1, CancellationToken.None);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(1, output.Length);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(8388607)]

@@ -79,6 +79,18 @@ public sealed partial class HttpIndexGateway
     public string MediaCacheScope => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(_client.BaseAddress!.AbsoluteUri)));
     public async Task<RemoteMediaInfo> GetMediaInfoAsync(long id, bool video, CancellationToken token = default)
     {
+        try
+        {
+            return await GetMediaInfoCoreAsync(id, video, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return await GetMediaInfoCoreAsync(id, video, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<RemoteMediaInfo> GetMediaInfoCoreAsync(long id, bool video, CancellationToken token)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Head, $"api/gateway/v1/assets/{(video ? "videos" : "images")}/{id}");
         using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotFound)
