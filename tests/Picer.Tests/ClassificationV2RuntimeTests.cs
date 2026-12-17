@@ -544,6 +544,27 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void RetryTransientFailedLeavesReviewAndOutputFailuresAlone()
+    {
+        Add("transport.jpg"); Add("review.jpg"); Add("truncated.jpg");
+        var job = Start();
+        var transport = _repo.Claim()!;
+        _repo.Fail(transport, "classification_transport_failed", false);
+        _repo.Fail(_repo.Claim()!, "classification_empty_needs_review", false);
+        _repo.Fail(_repo.Claim()!, "classification_output_truncated", false);
+
+        _repo.Control(job.Id, "retry-transient-failed");
+        _repo.Control(job.Id, "retry-transient-failed");
+
+        var retry = _repo.Claim()!;
+        Assert.Equal(transport.ImageId, retry.ImageId);
+        Assert.True(_repo.Publish(retry, Result(retry)));
+        Assert.Null(_repo.Claim());
+        Assert.Equal(2, _repo.Job(job.Id).Failed);
+        Assert.Equal(4, _repo.Job(job.Id).UsedCalls);
+    }
+
+    [Fact]
     public void PauseCancelAndBudgetAreDurable()
     {
         Add("a.jpg"); Add("b.jpg"); Add("c.jpg"); _repo.Configure(Config with { MaximumCalls = 1 });

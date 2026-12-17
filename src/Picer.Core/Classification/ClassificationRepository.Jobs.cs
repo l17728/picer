@@ -97,22 +97,28 @@ public sealed partial class ClassificationRepository
             }
             return images.Count;
         }
-        if (operation is not ("pause" or "resume" or "cancel" or "retry-failed")) throw new ArgumentException("classification_operation_invalid");
+        var retryFailed = operation is "retry-failed" or "retry-transient-failed";
+        if (!retryFailed && operation is not ("pause" or "resume" or "cancel")) throw new ArgumentException("classification_operation_invalid");
         var job = Job(id);
-        if (operation == "retry-failed" && job.State is not ("running" or "queued" or "partial_failed"))
+        if (retryFailed && job.State is not ("running" or "queued" or "partial_failed"))
             throw new InvalidOperationException("classification_job_not_retryable");
-        if (operation != "retry-failed" && job.State is ("completed" or "partial_failed" or "cancelled")) return 0;
-        if (operation is "resume" or "retry-failed")
+        if (!retryFailed && job.State is ("completed" or "partial_failed" or "cancelled")) return 0;
+        if (operation == "resume" || retryFailed)
         {
             var config = Configuration();
             if (config is null || !config.Enabled || Encode(config) != Scalar("SELECT config FROM classification_v2_jobs WHERE id=$id", ("$id", id)))
                 throw new InvalidOperationException("classification_configuration_changed");
             if (_enforceCallBudget && job.UsedCalls >= job.MaximumCalls) throw new InvalidOperationException("classification_budget_exhausted");
         }
-        if (operation == "retry-failed")
+        if (retryFailed)
         {
             // Claim promotes waiting items only when no other job owns that photo.
-            var count = Execute("UPDATE classification_v2_items SET state='waiting',attempts=0,error_code=NULL WHERE job_id=$id AND state='failed'", ("$id", id));
+            var count = Execute("""
+                UPDATE classification_v2_items SET state='waiting',attempts=0,error_code=NULL
+                WHERE job_id=$id AND state='failed'
+                AND ($transient=0 OR error_code IN ('classification_transport_failed',
+                    'classification_media_temporarily_unavailable','classification_model_temporarily_unavailable'))
+                """, ("$id", id), ("$transient", operation == "retry-transient-failed"));
             if (count > 0)
                 Execute("UPDATE classification_v2_jobs SET state='queued',updated_utc=$now,actor=$actor WHERE id=$id", ("$id", id), ("$now", Now), ("$actor", actor));
             return count;
