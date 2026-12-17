@@ -114,8 +114,18 @@ public sealed class VideoPlaybackProxy : IAsyncDisposable
                 Interlocked.Add(ref _bytesSent, count - initial);
             }
         }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or System.Net.Http.HttpRequestException or OperationCanceledException)
-        { context.Abort(); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { context.Abort(); }
+        catch (Exception exception)
+        {
+            Picer.Core.Logging.AppLogger.Warn(
+                $"Video proxy range failed; type={exception.GetType().Name}; method={exception.TargetSite?.Name}");
+            if (context.Response.HasStarted) context.Abort();
+            else
+            {
+                context.Response.Clear();
+                context.Response.StatusCode = StatusCodes.Status502BadGateway;
+            }
+        }
         finally { _lastRead = DateTime.UtcNow; Interlocked.Decrement(ref _activeRequests); _requests.Release(); }
     }
     public async ValueTask DisposeAsync()
