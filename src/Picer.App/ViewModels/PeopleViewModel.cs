@@ -101,7 +101,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 sync, nameof(IndexSyncClient.PhotoClassificationSettled), OnPhotoClassificationSettled);
     }
 
-    private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap);
+    private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap, bool Retryable = false);
 
     private async Task<FaceThumbnailResult> GetFaceThumbnailAsync(UnassignedFaceRecord face, CancellationToken cancellationToken = default)
     {
@@ -128,7 +128,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             catch (Exception exception) when (exception is IOException or HttpRequestException or InvalidOperationException)
             {
                 AppLogger.Warn($"Remote face thumbnail failed; errorType={exception.GetType().Name}; status={(exception as HttpRequestException)?.StatusCode}");
-                return new(null, null);
+                return new(null, null, exception is IOException or HttpRequestException
+                {
+                    StatusCode: null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+                        or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
+                });
             }
             finally { _thumbnailGate.Release(); }
         }
@@ -3523,13 +3527,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         if (item.HasThumbnail || item.IsThumbnailLoading) return;
         item.IsThumbnailLoading = true;
         item.ThumbnailLoadAttempted = true;
-        var acquired = false;
         try
         {
-            await _faceCropLoadGate.WaitAsync(cancellationToken);
-            acquired = true;
-            if (!DisplayedFaces.Contains(item)) return;
-            var image = await GetFaceThumbnailAsync(item.Record, cancellationToken);
+            FaceThumbnailResult image;
+            const int maximumAttempts = 3;
+            for (var attempt = 1; ; attempt++)
+            {
+                await _faceCropLoadGate.WaitAsync(cancellationToken);
+                try
+                {
+                    if (!DisplayedFaces.Contains(item)) return;
+                    image = await GetFaceThumbnailAsync(item.Record, cancellationToken);
+                }
+                finally { _faceCropLoadGate.Release(); }
+                if (!image.Retryable || attempt == maximumAttempts) break;
+                await Task.Delay(TimeSpan.FromMilliseconds(750 * attempt), cancellationToken);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if (DisplayedFaces.Contains(item))
             {
@@ -3542,7 +3555,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             AppLogger.Warn($"People thumbnail load failed: faceId={item.Record.FaceId}; errorType={exception.GetType().Name}");
         }
-        finally { if (acquired) _faceCropLoadGate.Release(); item.IsThumbnailLoading = false; }
+        finally { item.IsThumbnailLoading = false; }
     }
 }
 
