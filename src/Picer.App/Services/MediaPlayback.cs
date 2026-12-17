@@ -109,7 +109,7 @@ public static class MediaPlayback
                 fallback.IsEnabled = true;
                 process = Launch(executable, proxy.Url, kind);
                 var exit = process?.WaitForExitAsync(stop.Token) ?? Task.Delay(Timeout.Infinite, stop.Token);
-                var first = await Task.WhenAny(proxy.FirstRead, exit, downloadRequested.Task, Task.Delay(TimeSpan.FromSeconds(20), stop.Token));
+                var first = await Task.WhenAny(proxy.FirstRead, exit, downloadRequested.Task, Task.Delay(TimeSpan.FromMinutes(1), stop.Token));
                 stop.Token.ThrowIfCancellationRequested();
                 if (first == proxy.FirstRead)
                 {
