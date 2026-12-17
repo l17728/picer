@@ -49,16 +49,15 @@ public sealed class IndexRelayDataSessions
             var other = await (gui ? pair.ServiceSocket : pair.GuiSocket).Task.WaitAsync(TimeSpan.FromSeconds(45), lifetime.Token);
             using var destination = new RelayWireSocket(other);
             var first = true;
-            while (true)
-            {
-                var message = await wire.ReceiveAsync(lifetime.Token);
-                var valid = first
+            bool IsBoundToSession(RelayWireMessage message) => message.SessionId == session &&
+                (first
                     ? message.KeyExchange is { } offer && offer.SpaceId == device.SpaceId && offer.SenderDeviceId == device.DeviceId
                         && offer.InitiatorDeviceId == pair.Gui && offer.ResponderDeviceId == pair.Service
                     : message.EncryptedFrame is { } frame && frame.SpaceId == device.SpaceId && frame.SenderDeviceId == device.DeviceId
-                        && frame.RecipientDeviceId == peer;
-                if (!valid || message.SessionId != session) throw new InvalidDataException("relay_session_binding_invalid");
-                await destination.SendAsync(message, lifetime.Token);
+                        && frame.RecipientDeviceId == peer);
+            while (true)
+            {
+                await wire.ForwardAsync(destination, IsBoundToSession, lifetime.Token);
                 first = false;
             }
         }

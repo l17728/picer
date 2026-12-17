@@ -72,35 +72,47 @@ public sealed class RelayWireSocket(WebSocket socket) : IDisposable
     public Task SendAsync(RelayWireMessage message, CancellationToken cancellationToken = default) =>
         SendAsync(message, cancellationToken, cancellationToken);
 
-    public async Task SendAsync(RelayWireMessage message, CancellationToken admissionToken, CancellationToken socketToken)
+    public Task SendAsync(RelayWireMessage message, CancellationToken admissionToken, CancellationToken socketToken) =>
+        SendPayloadAsync(RelayWireProtocol.Encode(message), admissionToken, socketToken);
+
+    private async Task SendPayloadAsync(ReadOnlyMemory<byte> bytes, CancellationToken admissionToken, CancellationToken socketToken)
     {
-        var bytes = RelayWireProtocol.Encode(message);
         await _sendGate.WaitAsync(admissionToken).ConfigureAwait(false);
-        try { await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Binary, true, socketToken).ConfigureAwait(false); }
+        try { await socket.SendAsync(bytes, WebSocketMessageType.Binary, true, socketToken).ConfigureAwait(false); }
         finally { _sendGate.Release(); }
     }
 
-    public async Task<RelayWireMessage> ReceiveAsync(CancellationToken cancellationToken = default)
+    public async Task<RelayWireMessage> ReceiveAsync(CancellationToken cancellationToken = default) =>
+        RelayWireProtocol.Decode(await ReceivePayloadAsync(cancellationToken).ConfigureAwait(false));
+
+    public async Task ForwardAsync(RelayWireSocket destination, Func<RelayWireMessage, bool> isBoundToSession,
+        CancellationToken cancellationToken)
     {
-        using var message = new MemoryStream();
-        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
-        try
+        var bytes = await ReceivePayloadAsync(cancellationToken).ConfigureAwait(false);
+        if (!isBoundToSession(RelayWireProtocol.Decode(bytes)))
+            throw new InvalidDataException("relay_session_binding_invalid");
+        await destination.SendPayloadAsync(bytes, cancellationToken, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ReadOnlyMemory<byte>> ReceivePayloadAsync(CancellationToken token)
+    {
+        const int segmentSize = 64 * 1024;
+        var message = new ArrayBufferWriter<byte>(4096);
+        ValueWebSocketReceiveResult result;
+        do
         {
-            ValueWebSocketReceiveResult result;
-            do
-            {
-                result = await socket.ReceiveAsync(buffer.AsMemory(0, 64 * 1024), cancellationToken).ConfigureAwait(false);
-                if (result.MessageType == WebSocketMessageType.Close)
-                    throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely);
-                if (result.MessageType != WebSocketMessageType.Binary)
-                    throw new InvalidDataException("relay_wire_requires_binary_messages");
-                if (message.Length + result.Count > RelayWireProtocol.MaximumWireMessageBytes)
-                    throw new InvalidDataException("relay_wire_message_too_large");
-                message.Write(buffer, 0, result.Count);
-            } while (!result.EndOfMessage);
-            return RelayWireProtocol.Decode(message.ToArray());
-        }
-        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+            var remaining = RelayWireProtocol.MaximumWireMessageBytes - message.WrittenCount;
+            var capacity = Math.Min(message.WrittenCount == 0 ? 4096 : segmentSize, remaining + 1);
+            result = await socket.ReceiveAsync(message.GetMemory(capacity)[..capacity], token).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close)
+                throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely);
+            if (result.MessageType != WebSocketMessageType.Binary)
+                throw new InvalidDataException("relay_wire_requires_binary_messages");
+            if (result.Count > remaining)
+                throw new InvalidDataException("relay_wire_message_too_large");
+            message.Advance(result.Count);
+        } while (!result.EndOfMessage);
+        return message.WrittenMemory;
     }
 
     public void Dispose() => _sendGate.Dispose();

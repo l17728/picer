@@ -88,8 +88,23 @@ public sealed class AccountMediaRoutingTests
             await guiWire.SendAsync(RelayWireProtocol.ForEncryptedFrame(guiSession.Encrypt("request", request, operation, "read"u8)), deadline.Token);
             var query = (await serviceWire.ReceiveAsync(deadline.Token)).EncryptedFrame!;
             Assert.Equal("read"u8.ToArray(), serviceSession.Decrypt(query, new RelayReplayWindow()));
-            await serviceWire.SendAsync(RelayWireProtocol.ForEncryptedFrame(serviceSession.Encrypt("response", request, operation, "result"u8)), deadline.Token);
-            var reply = (await guiWire.ReceiveAsync(deadline.Token)).EncryptedFrame!;
+            var encoded = RelayWireProtocol.Encode(RelayWireProtocol.ForEncryptedFrame(serviceSession.Encrypt("response", request, operation, "result"u8)));
+            byte[] padded = [0x20, .. encoded, 0x0a];
+            await serviceData.SendAsync(padded.AsMemory(0, 32), WebSocketMessageType.Binary, false, deadline.Token);
+            await serviceData.SendAsync(padded.AsMemory(32), WebSocketMessageType.Binary, true, deadline.Token);
+            var forwarded = new byte[padded.Length];
+            var received = 0;
+            ValueWebSocketReceiveResult segment;
+            do
+            {
+                Assert.True(received < forwarded.Length);
+                segment = await guiData.ReceiveAsync(forwarded.AsMemory(received), deadline.Token);
+                Assert.Equal(WebSocketMessageType.Binary, segment.MessageType);
+                received += segment.Count;
+            } while (!segment.EndOfMessage);
+            Assert.Equal(padded.Length, received);
+            Assert.Equal(padded, forwarded);
+            var reply = RelayWireProtocol.Decode(forwarded).EncryptedFrame!;
             Assert.Equal("result"u8.ToArray(), guiSession.Decrypt(reply, new RelayReplayWindow()));
             await Assert.ThrowsAsync<WebSocketException>(() => outside.ConnectRelayDataAsync(Guid.NewGuid().ToString("N"),
                 connected.DeviceId, deadline.Token));
