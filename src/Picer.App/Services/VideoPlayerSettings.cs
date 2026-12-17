@@ -8,7 +8,8 @@ using Picer.Core.Gateway;
 
 namespace Picer.App.Services;
 
-public sealed record VideoPlayerSettings(string Executable = "", VideoPlaybackMode Mode = VideoPlaybackMode.Automatic, int Connections = 2, bool AskEveryTime = false)
+public sealed record VideoPlayerSettings(string Executable = "", VideoPlaybackMode Mode = VideoPlaybackMode.Automatic,
+    int Connections = 2, bool AskEveryTime = false, int StreamingBufferSeconds = VideoPlayerPolicy.DefaultStreamingBufferSeconds)
 {
     private static string SettingsPath => Path.Combine(AppPaths.DataRoot, "video-player.json");
     public static bool IsConfigured => File.Exists(SettingsPath);
@@ -17,7 +18,8 @@ public sealed record VideoPlayerSettings(string Executable = "", VideoPlaybackMo
         try
         {
             var result = JsonSerializer.Deserialize<VideoPlayerSettings>(File.ReadAllText(SettingsPath));
-            return result is not null && Enum.IsDefined(result.Mode) && result.Connections is >= 2 and <= 4 ? result : new();
+            return result is not null && Enum.IsDefined(result.Mode) && result.Connections is >= 2 and <= 4
+                ? result with { StreamingBufferSeconds = VideoPlayerPolicy.NormalizeStreamingBuffer(result.StreamingBufferSeconds) } : new();
         }
         catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException) { return new(); }
     }

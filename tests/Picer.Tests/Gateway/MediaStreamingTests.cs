@@ -683,6 +683,16 @@ public sealed class MediaStreamingTests
     public void PlayerPolicy_FallsBackConservatively(VideoPlaybackMode mode, VideoPlayerKind player, bool service, bool executable, bool expected) =>
         Assert.Equal(expected, VideoPlayerPolicy.ShouldStream(mode, player, service, executable));
 
+    [Fact]
+    public void StreamingPlayersUseNativeBufferTargets()
+    {
+        Assert.Equal(["--network-caching=3000"], VideoPlayerPolicy.StreamingBufferArguments(VideoPlayerKind.Vlc, 0));
+        Assert.Equal(["--network-caching=5000"], VideoPlayerPolicy.StreamingBufferArguments(VideoPlayerKind.Vlc, 5));
+        Assert.Equal(["--cache=yes", "--cache-pause=yes", "--cache-pause-initial=yes",
+            "--cache-pause-wait=5", "--cache-secs=5"], VideoPlayerPolicy.StreamingBufferArguments(VideoPlayerKind.Mpv, 5));
+        Assert.Empty(VideoPlayerPolicy.StreamingBufferArguments(VideoPlayerKind.Unknown, 3));
+    }
+
     private static HttpClient CreateClient(GatewayServiceFixture fixture)
     {
         var client = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, certificate, _, _) => certificate is not null && HttpIndexGateway.ComputeSpkiPin(certificate).SequenceEqual(fixture.SpkiPin) }) { BaseAddress = new Uri(fixture.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };

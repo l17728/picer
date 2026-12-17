@@ -107,13 +107,15 @@ public static class MediaPlayback
                 proxy = await VideoPlaybackProxy.StartAsync(reader!, stop.Token);
                 status.Text = "正在尝试流式播放；如果画面无法播放，可切换为下载。";
                 fallback.IsEnabled = true;
-                process = Launch(executable, proxy.Url, kind);
+                process = Launch(executable, proxy.Url, kind, settings.StreamingBufferSeconds);
                 var exit = process?.WaitForExitAsync(stop.Token) ?? Task.Delay(Timeout.Infinite, stop.Token);
                 var first = await Task.WhenAny(proxy.FirstRead, exit, downloadRequested.Task, Task.Delay(TimeSpan.FromMinutes(1), stop.Token));
                 stop.Token.ThrowIfCancellationRequested();
                 if (first == proxy.FirstRead)
                 {
-                    status.Text = "播放器已开始读取视频流，可拖动跳转。关闭此窗口将断开播放。";
+                    status.Text = kind is VideoPlayerKind.Vlc or VideoPlayerKind.Mpv
+                        ? $"播放器已开始读取。流式缓冲目标为 {settings.StreamingBufferSeconds} 秒，跳转时播放器会重新缓冲。关闭此窗口将断开播放。"
+                        : "播放器已开始读取视频流，可拖动跳转。关闭此窗口将断开播放。";
                     var done = await Task.WhenAny(exit, downloadRequested.Task, Task.Delay(Timeout.Infinite, stop.Token));
                     stop.Token.ThrowIfCancellationRequested();
                     if (done == exit) return;
@@ -173,12 +175,15 @@ public static class MediaPlayback
             }
         }
     }
-    private static Process? Launch(string executable, string target, VideoPlayerKind kind)
+    private static Process? Launch(string executable, string target, VideoPlayerKind kind, int? streamingBufferSeconds = null)
     {
         if (executable.Length == 0) return Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         var start = new ProcessStartInfo(executable) { UseShellExecute = false };
         if (kind == VideoPlayerKind.Vlc) { start.ArgumentList.Add("--no-one-instance"); start.ArgumentList.Add("--play-and-exit"); }
         if (kind == VideoPlayerKind.Mpv) start.ArgumentList.Add("--no-terminal");
+        if (streamingBufferSeconds is int bufferSeconds)
+            foreach (var argument in VideoPlayerPolicy.StreamingBufferArguments(kind, bufferSeconds))
+                start.ArgumentList.Add(argument);
         start.ArgumentList.Add(target);
         return Process.Start(start);
     }
