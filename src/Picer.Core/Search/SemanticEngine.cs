@@ -121,10 +121,20 @@ public static class SemanticEngine
             }
             if (tag is null) continue;
             affected.Add(tag);
+            var linkedAlbum = FindAlbumByName(db, tag.Name, transaction);
+            if (linkedAlbum?.Description != TagAlbumDescription) linkedAlbum = null;
             foreach (var id in imageIds)
             {
-                if (change.Assigned) AssignTag(db, id, tag.Id, transaction);
-                else RemoveTag(db, id, tag.Id, transaction);
+                if (change.Assigned)
+                {
+                    AssignTag(db, id, tag.Id, transaction);
+                    if (linkedAlbum is not null) AddToAlbum(db, linkedAlbum.Id, id, true, transaction);
+                }
+                else
+                {
+                    RemoveTag(db, id, tag.Id, transaction);
+                    if (linkedAlbum is not null) RemoveFromAlbum(db, linkedAlbum.Id, id, transaction);
+                }
             }
         }
         return affected;
@@ -216,13 +226,18 @@ public static class SemanticEngine
     public static void RemoveFromAlbum(PicerDatabase db, long albumId, long imageId)
     {
         using var transaction = db.BeginTransaction();
+        RemoveFromAlbum(db, albumId, imageId, transaction);
+        transaction.Commit();
+    }
+
+    private static void RemoveFromAlbum(PicerDatabase db, long albumId, long imageId, SqliteTransaction transaction)
+    {
         using var cmd = db.Command("DELETE FROM album_images WHERE album_id = $aid AND image_id = $iid");
         cmd.Transaction = transaction;
         cmd.Parameters.AddWithValue("$aid", albumId);
         cmd.Parameters.AddWithValue("$iid", imageId);
         cmd.ExecuteNonQuery();
         db.RecordMetadataEdit("album-link", albumId, imageId.ToString(System.Globalization.CultureInfo.InvariantCulture), "0", transaction);
-        transaction.Commit();
     }
 
     public static List<ImageRecord> GetAlbumImages(PicerDatabase db, long albumId)

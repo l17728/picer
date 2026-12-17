@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using Picer.Core.Data;
+using Picer.Core.Classification;
 using Picer.Core.Gateway;
 using Picer.Core.Identity;
 using Picer.Core.Models;
@@ -181,6 +182,18 @@ public sealed class AccountFaceConfirmationTests
                 Assert.Equal(tagId, Assert.Single(Picer.Core.Search.SemanticEngine.GetImageTags(database, 1)).Id);
                 Assert.Equal(albumId, Assert.Single(Picer.Core.Search.SemanticEngine.GetAlbums(database)).Id);
                 Assert.Equal(1, Picer.Core.Search.SemanticEngine.GetAlbumImageCount(database, albumId));
+                Assert.Equal(1, new ClassificationRepository(database).Browse(
+                    new(new([new(ClassificationMatchMode.All, [$"user.tag.{tagId}"])], []))).Matched);
+            }
+            using var removedCatalog = await PostClassificationAsync(editor, "catalog/edit-durable",
+                new ManualCatalogChange("photo-tags", null, [1], [new("同步测试", false)]), Guid.NewGuid().ToString("N"));
+            removedCatalog.EnsureSuccessStatusCode();
+            using (var database = new PicerDatabase(databasePath))
+            {
+                Assert.Empty(Picer.Core.Search.SemanticEngine.GetImageTags(database, 1));
+                Assert.Equal(0, Picer.Core.Search.SemanticEngine.GetAlbumImageCount(database, albumId));
+                Assert.Equal(0, new ClassificationRepository(database).Browse(
+                    new(new([new(ClassificationMatchMode.All, [$"user.tag.{tagId}"])], []))).Matched);
             }
 
             using var staleRejection = await PostClassificationAsync(editor, "classify-durable",

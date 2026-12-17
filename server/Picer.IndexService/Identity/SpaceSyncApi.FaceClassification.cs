@@ -186,13 +186,16 @@ public sealed partial class SpaceSyncApi
             default:
                 throw new ArgumentException("catalog_action_invalid");
         }
+        var albums = album is not null ? new[] { album } : tags.Select(tag => SemanticEngine.FindAlbumByName(database, tag.Name, transaction))
+            .OfType<Album>().Where(linked => linked.Description == SemanticEngine.TagAlbumDescription).ToArray();
+        var albumIds = albums.Select(linked => linked.Id).ToHashSet();
         var tagIds = tags.Select(tag => tag.Id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
         var imageIds = ids.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
         var edits = database.GetPendingMetadataEdits(transaction).Where(edit =>
             edit.Kind == "tag-link" && ids.Contains(edit.EntityId) && tagIds.Contains(edit.Field) ||
-            edit.Kind == "album-link" && edit.EntityId == album?.Id && imageIds.Contains(edit.Field)).ToArray();
+            edit.Kind == "album-link" && albumIds.Contains(edit.EntityId) && imageIds.Contains(edit.Field)).ToArray();
         var accepted = database.AcceptMetadataEditsInTransaction(edits, transaction);
-        return new FaceClassificationChangeResult(ids.Count, null, accepted) { Tags = tags, Albums = album is null ? [] : [album] };
+        return new FaceClassificationChangeResult(ids.Count, null, accepted) { Tags = tags, Albums = albums };
 
         static string RequireName(string? value) => value?.Trim() is { Length: > 0 and <= 100 } name
             ? name : throw new ArgumentException("catalog_name_invalid");
