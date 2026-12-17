@@ -90,6 +90,13 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
                         Assert.Same(card, Assert.Single(model.VideoFaces));
                         Assert.Equal("视频人物已创建并归类", model.StatusText);
                     }
+                    else
+                    {
+                        await model.UndoVideoFaceReviewAsync();
+                        Assert.Same(card, Assert.Single(model.VideoFaces));
+                        Assert.Equal(1L, card.Record.AssignedPersonId);
+                        Assert.Contains("已撤销", model.StatusText);
+                    }
                 }
                 catch(Exception exception) { failure=exception; }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }

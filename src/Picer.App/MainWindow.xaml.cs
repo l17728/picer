@@ -992,11 +992,13 @@ public partial class MainWindow : Window
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (_relayPanel is not null) return;
-        if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && MainTabs.SelectedIndex == 2
+        if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && MainTabs.SelectedIndex is 2 or 4
             && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
         {
             e.Handled = true;
-            if (!e.IsRepeat) _ = _mainVm.People.UndoFaceClassificationAsync();
+            if (!e.IsRepeat) _ = MainTabs.SelectedIndex == 2
+                ? _mainVm.People.UndoFaceClassificationAsync()
+                : _mainVm.Video.UndoVideoFaceReviewAsync();
             return;
         }
         if (e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)

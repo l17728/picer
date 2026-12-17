@@ -30,6 +30,26 @@ public sealed class VideoFaceCausalTests : IDisposable
         { BaseVersion=baseline };
 
     [Fact]
+    public void VideoReviewUndoRestoresOriginalSuggestionAndRejectsStaleReceipts()
+    {
+        var initial = Assert.Single(_database.GetAllMirroredVideoFaces());
+        var receipt = _timeline.ApplyReversibleReviewBatch([new(11, VideoFaceReviewAction.Confirm, 2, 1)]);
+        Assert.Equal(2L, Assert.Single(_database.GetAllMirroredVideoFaces()).AssignedPersonId);
+        _timeline.UndoReviewBatch(receipt);
+        var restored = Assert.Single(_database.GetAllMirroredVideoFaces());
+        Assert.Equal(initial.AssignedPersonId, restored.AssignedPersonId);
+        Assert.Equal(initial.SuggestedPersonId, restored.SuggestedPersonId);
+        Assert.Equal("unassigned", PicerDatabase.ParseFaceManualState(
+            Assert.Single(_database.GetPendingMetadataEdits(), edit => edit.Kind == "video-face-state").Value).State);
+        var rejection = Assert.Single(_database.GetPendingMetadataEdits(), edit => edit.Kind == "video-face-rejection");
+        Assert.False(PicerDatabase.ParseFacePersonRejection(rejection.Value).Rejected);
+
+        _timeline.MarkIgnored(11);
+        Assert.Throws<InvalidOperationException>(() => _timeline.UndoReviewBatch(receipt));
+        Assert.Equal("ignored", Assert.Single(_database.GetAllMirroredVideoFaces()).AssignmentState);
+    }
+
+    [Fact]
     public void BatchReviewSurvivesReopenAndOverridesStaleVideoDetails()
     {
         var before = _timeline.GetTimeline(1);

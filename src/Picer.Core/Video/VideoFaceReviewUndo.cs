@@ -1,0 +1,94 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace Picer.Core.Video;
+
+public sealed record VideoFaceReviewState(long FaceId, string ModelVersion, long? AssignedPersonId, string? AssignmentState,
+    long? SuggestedPersonId, double? Confidence, string UpdatedUtc, string RejectedPeople);
+
+public sealed record VideoFaceReviewUndo(VideoFaceReviewState[] Before, VideoFaceReviewState[] After);
+
+public sealed partial class VideoFaceTimelineService
+{
+    public VideoFaceReviewUndo ApplyReversibleReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes)
+    {
+        using var transaction = database.BeginTransaction();
+        var ids = changes.Select(change => change.FaceId).Distinct().ToArray();
+        var before = ids.Select(id => ReadReviewState(id, transaction)).ToArray();
+        ApplyReviewBatch(changes, transaction);
+        var after = ids.Select(id => ReadReviewState(id, transaction)).ToArray();
+        transaction.Commit();
+        return new(before, after);
+    }
+
+    public void UndoReviewBatch(VideoFaceReviewUndo receipt)
+    {
+        using var transaction = database.BeginTransaction();
+        for (var index = 0; index < receipt.Before.Length; index++)
+        {
+            var before = receipt.Before[index];
+            var after = receipt.After[index];
+            if (ReadReviewState(before.FaceId, transaction) != after)
+                throw new InvalidOperationException("video_face_review_undo_conflict");
+            RestoreReviewState(before, after, transaction);
+        }
+        transaction.Commit();
+    }
+
+    private VideoFaceReviewState ReadReviewState(long faceId, SqliteTransaction transaction)
+    {
+        using var command = database.Command("""
+            SELECT face.model_version, face.assigned_person_id, face.assignment_state, face.suggested_person_id,
+                face.match_confidence, COALESCE(face.updated_utc, face.created_utc),
+                (SELECT json_group_array(person_id) FROM
+                    (SELECT person_id FROM video_face_person_rejections WHERE video_face_id=$face ORDER BY person_id))
+            FROM video_detected_faces face
+            WHERE face.id=$face AND EXISTS(SELECT 1 FROM video_effective_faces owned WHERE owned.id=face.id)
+            """);
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$face", faceId);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) throw new InvalidOperationException("video_face_review_undo_conflict");
+        return new(faceId, reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),
+            reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetString(5), reader.GetString(6));
+    }
+
+    private void RestoreReviewState(VideoFaceReviewState before, VideoFaceReviewState after, SqliteTransaction transaction)
+    {
+        using var update = database.Command("""
+            UPDATE video_detected_faces
+            SET assigned_person_id=$person, assignment_state=$state, suggested_person_id=$suggestion,
+                match_confidence=$confidence, updated_utc=$utc
+            WHERE id=$face
+            """);
+        update.Transaction = transaction;
+        update.Parameters.AddWithValue("$face", before.FaceId);
+        update.Parameters.AddWithValue("$person", (object?)before.AssignedPersonId ?? DBNull.Value);
+        update.Parameters.AddWithValue("$state", (object?)before.AssignmentState ?? DBNull.Value);
+        update.Parameters.AddWithValue("$suggestion", (object?)before.SuggestedPersonId ?? DBNull.Value);
+        update.Parameters.AddWithValue("$confidence", (object?)before.Confidence ?? DBNull.Value);
+        update.Parameters.AddWithValue("$utc", DateTime.UtcNow.ToString("O"));
+        update.ExecuteNonQuery();
+        if (before.AssignedPersonId != after.AssignedPersonId || before.AssignmentState != after.AssignmentState)
+            database.RecordVideoFaceManualState(before.FaceId, transaction);
+
+        var previous = JsonSerializer.Deserialize<long[]>(before.RejectedPeople)!;
+        var current = JsonSerializer.Deserialize<long[]>(after.RejectedPeople)!;
+        foreach (var person in previous.Except(current)) RestoreRejection(before.FaceId, person, true, transaction);
+        foreach (var person in current.Except(previous)) RestoreRejection(before.FaceId, person, false, transaction);
+    }
+
+    private void RestoreRejection(long faceId, long personId, bool rejected, SqliteTransaction transaction)
+    {
+        using var command = database.Command(rejected
+            ? "INSERT INTO video_face_person_rejections(video_face_id,person_id,created_utc) VALUES($face,$person,$utc)"
+            : "DELETE FROM video_face_person_rejections WHERE video_face_id=$face AND person_id=$person");
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$face", faceId);
+        command.Parameters.AddWithValue("$person", personId);
+        if (rejected) command.Parameters.AddWithValue("$utc", DateTime.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
+        database.RecordVideoFacePersonRejection(faceId, personId, rejected, transaction);
+    }
+}

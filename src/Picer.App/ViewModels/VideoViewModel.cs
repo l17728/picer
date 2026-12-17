@@ -39,6 +39,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     private VideoItemViewModel[] _selectedVideos = [];
     private VideoFaceItemViewModel[] _selectedVideoFaces = [];
     private long _videoFaceReviewRevision;
+    private bool _writingVideoFaceReview;
+    private (long VideoId, VideoFaceReviewUndo Receipt)? _videoReviewUndo;
     private readonly Dispatcher _videoDispatcher = Dispatcher.CurrentDispatcher;
     private bool _watchingVideoNaming;
     [ObservableProperty] private VideoItemViewModel? _selectedVideo;
@@ -573,20 +575,54 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     private async Task SaveVideoFaceReviewAsync(VideoFaceReviewChange[] changes, string message)
     {
-        if (faceTimeline is null || SelectedVideo is not { } selected) return;
+        if (_writingVideoFaceReview || faceTimeline is null || SelectedVideo is not { } selected) return;
+        _writingVideoFaceReview = true;
         try
         {
-            await UiWork.RunDatabaseAsync("VideoPeople.SaveReview", () => faceTimeline.ApplyReviewBatch(changes));
+            var receipt = await UiWork.RunDatabaseAsync("VideoPeople.SaveReview",
+                () => faceTimeline.ApplyReversibleReviewBatch(changes));
+            _videoReviewUndo = (selected.Record.Id, receipt);
+            await UpdateAndPublishVideoFaceReviewAsync(selected.Record.Id, changes.Select(change => change.FaceId).Distinct().ToArray(), message);
         }
         catch (Exception exception)
         {
             StatusText = "视频人物标注未能写入本机，请重试";
             AppLogger.Warn($"Video face review write failed; errorType={exception.GetType().Name}");
+        }
+        finally { _writingVideoFaceReview = false; }
+    }
+
+    public async Task UndoVideoFaceReviewAsync()
+    {
+        if (_writingVideoFaceReview) return;
+        if (faceTimeline is null || _videoReviewUndo is not { } undo || SelectedVideo?.Record.Id != undo.VideoId)
+        {
+            StatusText = "当前视频没有可撤销的人脸标注";
             return;
         }
+        _writingVideoFaceReview = true;
+        try
+        {
+            await UiWork.RunDatabaseAsync("VideoPeople.UndoReview", () => faceTimeline.UndoReviewBatch(undo.Receipt));
+            _videoReviewUndo = null;
+            await UpdateAndPublishVideoFaceReviewAsync(undo.VideoId, undo.Receipt.Before.Select(face => face.FaceId).ToArray(),
+                "已撤销上一次视频人脸标注");
+        }
+        catch (InvalidOperationException exception) when (exception.Message == "video_face_review_undo_conflict")
+        {
+            _videoReviewUndo = null;
+            StatusText = "视频人脸归属已变化，撤销需要复核";
+        }
+        catch (Exception exception)
+        {
+            StatusText = "视频人脸标注未能撤销，请重试";
+            AppLogger.Warn($"Video face review undo failed; errorType={exception.GetType().Name}");
+        }
+        finally { _writingVideoFaceReview = false; }
+    }
 
-        var videoId = selected.Record.Id;
-        var faceIds = changes.Select(change => change.FaceId).Distinct().ToArray();
+    private async Task UpdateAndPublishVideoFaceReviewAsync(long videoId, long[] faceIds, string message)
+    {
         var revision = ++_videoFaceReviewRevision;
         if (SelectedVideo?.Record.Id == videoId)
             StatusText = _services.ServiceMode ? message + "，后台正在同步" : message;
@@ -680,18 +716,20 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     private async Task CreatePersonAndAssignVideoFacesAsync(VideoFaceItemViewModel[] faces, string name)
     {
-        if (faces.Length == 0 || peopleService is null || faceTimeline is null || SelectedVideo is not { } selected ||
+        if (_writingVideoFaceReview || faces.Length == 0 || peopleService is null || faceTimeline is null || SelectedVideo is not { } selected ||
             faces.Any(face => face.IsNamingPending || !VideoFaces.Contains(face)))
         { StatusText = "请选择可编辑的视频人脸"; return; }
         name = name.Trim();
         if (name.Length is < 1 or > 100) { StatusText = "人物名称须为 1 至 100 个字符"; return; }
         var ids = faces.Select(face => face.Record.FaceId).Distinct().ToArray();
+        _writingVideoFaceReview = true;
         try
         {
             if (_services.SyncClient is { UsesAccountSpace: true } sync)
             {
                 await sync.QueueFaceClassificationAsync(repository.Database,
                     new(ids, "create_video_person", NewPersonName: name));
+                _videoReviewUndo = null;
                 if (SelectedVideo?.Record.Id == selected.Record.Id)
                 {
                     foreach (var face in VideoFaces.Where(face => ids.Contains(face.Record.FaceId))) face.IsNamingPending = true;
@@ -702,6 +740,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             }
             var person = await UiWork.RunDatabaseAsync("VideoPeople.CreateAndAssign",
                 () => peopleService.CreateAndAssignVideoFaces(name, ids));
+            _videoReviewUndo = null;
             StatusText = $"已创建“{person.DisplayName}”并归入 {ids.Length} 张视频人脸";
             _services.QueueImmediateRemoteSync("视频人物标注写入");
             await RefreshVideoFaceReviewAsync(selected.Record.Id, ids, refreshPeople: true);
@@ -712,6 +751,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             AppLogger.Warn($"Video face naming write failed; errorType={exception.GetType().Name}");
             StatusText = "新建视频人物未能保存，请检查名称后重试";
         }
+        finally { _writingVideoFaceReview = false; }
     }
 
     private async Task PublishVideoNamingAsync(IndexSyncClient sync)

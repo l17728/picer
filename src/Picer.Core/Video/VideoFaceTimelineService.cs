@@ -22,7 +22,7 @@ public sealed record VideoFaceTimelineRecord(double TimestampSeconds, string Key
 public sealed record VideoFaceBackfillSource(long FaceId, long VideoId, long KeyframeId, double TimestampSeconds,
     string KeyframePath, int Ordinal, NormalizedFaceBox Box, float Confidence);
 
-public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceAnalyzer analyzer, VisionAnalysisRepository photoFaces, Picer.Core.People.PeopleService? people = null, bool includeAllModels = false)
+public sealed partial class VideoFaceTimelineService(PicerDatabase database, IImageFaceAnalyzer analyzer, VisionAnalysisRepository photoFaces, Picer.Core.People.PeopleService? people = null, bool includeAllModels = false)
 {
     public string PreferredModelVersion => analyzer.ModelVersion;
 
@@ -241,6 +241,12 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
     public void ApplyReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes)
     {
         using var transaction = database.BeginTransaction();
+        ApplyReviewBatch(changes, transaction);
+        transaction.Commit();
+    }
+
+    private void ApplyReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes, SqliteTransaction transaction)
+    {
         foreach (var change in changes)
         {
             database.RequireOwnedVideoFace(change.FaceId, transaction);
@@ -262,7 +268,6 @@ public sealed class VideoFaceTimelineService(PicerDatabase database, IImageFaceA
                     throw new ArgumentException("video_face_review_invalid", nameof(changes));
             }
         }
-        transaction.Commit();
     }
 
     internal static void ConfirmCore(PicerDatabase database, long videoFaceId, long personId, SqliteTransaction transaction)
