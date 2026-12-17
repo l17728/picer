@@ -37,6 +37,40 @@ internal sealed class ClassificationV2Client : IDisposable
             return ClassificationRepository.BrowseReplica(replica, request);
         }
     }
+
+    public Task<ClassificationBrowseResult> BrowseUserTags(ClassificationBrowseRequest request, CancellationToken token) =>
+        Task.Run(() =>
+        {
+            using var db = _database().OpenReadOnlyConnection();
+            return new ClassificationRepository(db).Browse(request);
+        }, token);
+
+    public Task<UserTagCatalog> ReadUserTags(CancellationToken token) =>
+        Infrastructure.UiWork.ReadSnapshotAsync("Classification.UserTags", _database(), db =>
+        {
+            using var command = db.Command("""
+                WITH active_links AS (
+                    SELECT it.tag_id,it.image_id FROM image_tags it JOIN images i ON i.id=it.image_id
+                    WHERE i.status='active'
+                )
+                SELECT t.id,t.name,COUNT(a.image_id),(SELECT COUNT(DISTINCT image_id) FROM active_links)
+                FROM tags t LEFT JOIN active_links a ON a.tag_id=t.id WHERE length(trim(t.name))>0
+                GROUP BY t.id,t.name ORDER BY t.name,t.id
+                """);
+            using var rows = command.ExecuteReader();
+            var labels = new List<UserTagNode>();
+            var total = 0;
+            while (rows.Read())
+            {
+                labels.Add(new("user.tag." + rows.GetInt64(0).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    rows.GetString(1), rows.GetInt32(2)));
+                total = rows.GetInt32(3);
+            }
+            return new UserTagCatalog(labels, total);
+        }, token);
+
+    internal sealed record UserTagNode(string Id, string Name, int Count);
+    internal sealed record UserTagCatalog(IReadOnlyList<UserTagNode> Tags, int PhotoCount);
     public async Task Synchronize(CancellationToken token)
     {
         if (_client is null)

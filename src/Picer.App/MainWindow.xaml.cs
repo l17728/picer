@@ -574,11 +574,18 @@ public partial class MainWindow : Window
     {
         try
         {
-            new Views.ClassificationBrowserWindow
+            var window = new Views.ClassificationBrowserWindow
             {
                 Owner = this,
                 RefreshConfirmedAlbums = _mainVm is null ? null : _mainVm.RefreshClassificationAlbumsAsync
-            }.Show();
+            };
+            window.Show();
+            if (_mainVm is { } model)
+            {
+                EventHandler refreshTags = async (_, _) => await window.RefreshAsync();
+                model.UserTagCatalogChanged += refreshTags;
+                window.Closed += (_, _) => model.UserTagCatalogChanged -= refreshTags;
+            }
         }
         catch (UnauthorizedAccessException)
         {

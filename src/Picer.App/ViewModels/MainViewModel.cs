@@ -260,6 +260,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             LoadTags();
             _ = ApplySearchAndFilterAsync();
             _ = RefreshSemanticDirectoryAsync();
+            UserTagCatalogChanged?.Invoke(this, EventArgs.Empty);
         }, _services);
         SelectedImages.CollectionChanged += (_, _) => Semantic.SetSelection(SelectedImages.Where(image => !image.IsVideo).Select(image => image.Record.Id));
         DirectoryImagesView = (ListCollectionView)CollectionViewSource.GetDefaultView(DirectoryImages);
@@ -276,6 +277,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         };
 
     }
+
+    internal event EventHandler? UserTagCatalogChanged;
 
     private async Task RefreshSemanticDirectoryAsync()
     {
@@ -1436,6 +1439,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         LoadTags();
         Semantic.LoadTags();
         Semantic.LoadAlbums();
+        UserTagCatalogChanged?.Invoke(this, EventArgs.Empty);
         await Task.WhenAll(ApplySearchAndFilterAsync(), LoadDirectoryTreeAsync());
         StatusText = $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
     }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using Picer.App;
 using Picer.App.ViewModels;
@@ -11,12 +12,54 @@ using Picer.Core.Classification;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.Models;
+using Picer.Core.Search;
 using Picer.Core.Video;
 
 namespace Picer.E2E;
 
 public sealed class ServiceBrowsePagingTests
 {
+    [Fact]
+    public void ClassificationTreeUsesTheAccountMirrorCatalogAndRefreshesItsMembership() => RunSta(async () =>
+    {
+        var root = Path.Combine(Path.GetTempPath(), "picer-classification-tags-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var db = new PicerDatabase(Path.Combine(root, "picer.db"));
+            var source = db.AddSource(@"C:\Photos");
+            var photo = db.UpsertImage(new ImageRecord
+            {
+                SourceId = source.Id, Path = @"C:\Photos\tagged.jpg", FileSize = 100,
+                ModifiedUtc = DateTime.UnixEpoch, IndexedUtc = DateTime.UtcNow, Status = ImageStatus.Active
+            });
+            var assigned = SemanticEngine.AddTagWithAlbum(db, "目录标签", [photo.Id]).Tag;
+            SemanticEngine.AddTag(db, "空标签");
+            using var handler = new DelayedClassificationHandler(int.MaxValue);
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("https://fixture.invalid/") };
+            using var client = new ClassificationV2Client(http, db);
+            var window = new ClassificationBrowserWindow(client);
+            try
+            {
+                await window.RefreshAsync();
+                var group = Assert.IsType<TreeViewItem>(window.LabelTree.Items[0]);
+                Assert.Equal("用户标签（1）", group.Header);
+                var tag = Assert.Single(group.Items.OfType<TreeViewItem>(), item => Equals(item.Header, "目录标签（1）"));
+                Assert.Contains(group.Items.OfType<TreeViewItem>(), item => Equals(item.Header, "空标签（0）"));
+                tag.IsSelected = true;
+                await Until(() => window.StatusText.Text == "目录标签：已加载 1 / 1 张照片");
+                Assert.Single(window.Photos.Items);
+
+                SemanticEngine.DeleteTagWithLinkedAlbum(db, assigned.Id);
+                await window.RefreshAsync();
+                var remaining = Assert.IsType<TreeViewItem>(window.LabelTree.Items[0]);
+                Assert.Equal("用户标签（0）", remaining.Header);
+                Assert.Equal("空标签（0）", Assert.IsType<TreeViewItem>(Assert.Single(remaining.Items)).Header);
+            }
+            finally { window.Close(); }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

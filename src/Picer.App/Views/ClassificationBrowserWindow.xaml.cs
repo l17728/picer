@@ -20,6 +20,10 @@ public partial class ClassificationBrowserWindow : Window
     private readonly CancellationTokenSource _closed = new();
     private ClassificationTaxonomySnapshot? _taxonomy;
     private ClassificationBrowseResult? _browse;
+    private ClassificationBrowseResult? _treeBrowse;
+    private ClassificationV2Client.UserTagCatalog? _userTags;
+    private const string UserTagsRoot = "nav.user_tags";
+    private string? _selectedTreeKey;
     private string? _selectedLabelId;
     private IReadOnlyList<string> _selectedFilterIds = Array.Empty<string>();
     private readonly ObservableCollection<PhotoRow> _rows = new();
@@ -53,8 +57,21 @@ public partial class ClassificationBrowserWindow : Window
         SetDecisionButtons(false);
         try
         {
+            if (_needsTreeRebuild)
+            {
+                var tagCatalog = await _client.ReadUserTags(_closed.Token);
+                if (version != _browseVersion || _closed.IsCancellationRequested) return;
+                _userTags = tagCatalog;
+                // Remove a deleted catalog selection before using its former label ID in a query.
+                if (IsUserTagSelected)
+                {
+                    _needsTreeRebuild = false;
+                    BuildLabelTree();
+                }
+            }
             var page = await BrowsePage(null);
             if (version != _browseVersion || _closed.IsCancellationRequested) return;
+            if (!IsUserTagSelected) _treeBrowse = page;
             _browse = page;
             _taxonomy = page.Taxonomy;
             if (_needsTreeRebuild)
@@ -72,7 +89,7 @@ public partial class ClassificationBrowserWindow : Window
             foreach (var photo in _browse.Photos) _rows.Add(new PhotoRow(photo, _taxonomy, _closed.Token));
             Photos.ItemsSource = _rows;
             UpdateStatus();
-            SetDecisionButtons(!string.IsNullOrEmpty(_browse.Epoch)
+            SetDecisionButtons(!IsUserTagSelected && !string.IsNullOrEmpty(_browse.Epoch)
                 && _taxonomy.Definitions.Any(definition => definition.LabelId == _selectedLabelId));
         }
         catch (OperationCanceledException) { }
@@ -90,14 +107,21 @@ public partial class ClassificationBrowserWindow : Window
                 ? Array.Empty<ClassificationFilterGroup>()
                 : new[] { new ClassificationFilterGroup(ClassificationMatchMode.Any, _selectedFilterIds) },
             Array.Empty<string>());
-        return _client.Browse(new ClassificationBrowseRequest(filter,
-            IncludeSuggestions.IsChecked == true, IncludeLegacy.IsChecked == true, Cursor: cursor), _closed.Token);
+        var request = new ClassificationBrowseRequest(filter,
+            IncludeSuggestions.IsChecked == true, IncludeLegacy.IsChecked == true, Cursor: cursor);
+        return IsUserTagSelected ? _client.BrowseUserTags(request, _closed.Token) : _client.Browse(request, _closed.Token);
     }
+
+    private bool IsUserTagSelected => _selectedTreeKey is { } key && (key == UserTagsRoot || IsUserTag(key));
+    private static bool IsUserTag(string id) => id.StartsWith("user.tag.", StringComparison.Ordinal);
 
     private void UpdateStatus()
     {
         if (_browse is null || _taxonomy is null) return;
-        var name = _selectedLabelId is null ? "全部分类" : _taxonomy.Labels.FirstOrDefault(x => x.Id == _selectedLabelId)?.Name ?? _selectedLabelId;
+        var selection = (LabelTree.SelectedItem as TreeViewItem)?.Tag as TreeNodeSelection;
+        var name = selection?.Key == UserTagsRoot ? "用户标签"
+            : selection is not null && IsUserTag(selection.Key) ? _userTags?.Tags.FirstOrDefault(tag => tag.Id == selection.Key)?.Name ?? "用户标签"
+            : _selectedLabelId is null ? "全部分类" : _taxonomy.Labels.FirstOrDefault(x => x.Id == _selectedLabelId)?.Name ?? _selectedLabelId;
         StatusText.Text = $"{name}：已加载 {_rows.Count} / {_browse.Matched} 张照片" + (_browse.NextCursor is null ? "" : "（继续滚动自动加载）");
     }
 
@@ -121,7 +145,8 @@ public partial class ClassificationBrowserWindow : Window
 
     private bool BuildLabelTree()
     {
-        if (_taxonomy is null) return false;
+        var taxonomy = _treeBrowse?.Taxonomy;
+        if (taxonomy is null) return false;
         // A rebuild must never undo what the user did to the tree: remember which nodes were
         // expanded or collapsed and which one was selected, then put that state back.
         var wasExpanded = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -129,12 +154,13 @@ public partial class ClassificationBrowserWindow : Window
             if (item.Tag is TreeNodeSelection selection) wasExpanded[selection.Key] = item.IsExpanded;
         var selectedKey = LabelTree.SelectedItem is TreeViewItem { Tag: TreeNodeSelection selectedTag } ? selectedTag.Key : null;
         LabelTree.Items.Clear();
-        var counts = _browse?.Counts;
-        var graph = new ClassificationTaxonomy(_taxonomy.Labels, _taxonomy.Edges);
-        var labels = _taxonomy.Labels.Where(label => label.Active).ToDictionary(label => label.Id, StringComparer.Ordinal);
+        var counts = _treeBrowse?.Counts;
+        var graph = new ClassificationTaxonomy(taxonomy.Labels, taxonomy.Edges);
+        var labels = taxonomy.Labels.Where(label => label.Active && label.Id != UserTagsRoot && !IsUserTag(label.Id))
+            .ToDictionary(label => label.Id, StringComparer.Ordinal);
         var children = labels.Keys.ToDictionary(id => id, _ => new List<string>(), StringComparer.Ordinal);
         var parents = labels.Keys.ToDictionary(id => id, _ => new List<string>(), StringComparer.Ordinal);
-        foreach (var edge in _taxonomy.Edges.Where(edge => edge.Kind != TaxonomyEdgeKind.Related))
+        foreach (var edge in taxonomy.Edges.Where(edge => edge.Kind != TaxonomyEdgeKind.Related))
         {
             if (!labels.ContainsKey(edge.ParentId) || !labels.ContainsKey(edge.ChildId)) continue;
             children[edge.ParentId].Add(edge.ChildId);
@@ -147,7 +173,7 @@ public partial class ClassificationBrowserWindow : Window
             foreach (var parent in parents[publishedId])
                 if (published.Add(parent)) ancestorsOfPublishedLabels.Enqueue(parent);
         bool Visible(string id) => HasPhotos(id) || published.Contains(id);
-        string[] MatchingIds(string id) => graph.Expand(id).Where(child => labels.TryGetValue(child, out var label) && label.Assignable)
+        string[] MatchingIds(string id) => graph.Expand(id).Where(child => graph.Labels.TryGetValue(child, out var label) && label is { Assignable: true, Active: true })
             .Order(StringComparer.Ordinal).ToArray();
         var roots = new List<TreeViewItem>();
         foreach (var group in labels.Values.GroupBy(label => label.Dimension).OrderBy(group => group.Key))
@@ -182,6 +208,21 @@ public partial class ClassificationBrowserWindow : Window
             }
             roots.Add(root);
         }
+        if (_userTags is { Tags.Count: > 0 } catalog)
+        {
+            var root = new TreeViewItem
+            {
+                Header = $"用户标签（{catalog.PhotoCount}）", IsExpanded = true,
+                Tag = new TreeNodeSelection(UserTagsRoot, catalog.Tags.Select(tag => tag.Id).ToArray(), null)
+            };
+            foreach (var tag in catalog.Tags)
+                root.Items.Add(new TreeViewItem
+                {
+                    Header = $"{tag.Name}（{tag.Count}）",
+                    Tag = new TreeNodeSelection(tag.Id, [tag.Id], null)
+                });
+            LabelTree.Items.Add(root);
+        }
         foreach (var root in roots) LabelTree.Items.Add(root);
         foreach (var item in TreeNodes())
             if (item.Tag is TreeNodeSelection selection && wasExpanded.TryGetValue(selection.Key, out var expanded)) item.IsExpanded = expanded;
@@ -194,6 +235,7 @@ public partial class ClassificationBrowserWindow : Window
                 filterChanged = !_selectedFilterIds.SequenceEqual(restored.FilterIds, StringComparer.Ordinal);
                 _selectedFilterIds = restored.FilterIds;
                 _selectedLabelId = restored.DecisionLabelId;
+                _selectedTreeKey = restored.Key;
                 // Re-selecting raises SelectedItemChanged; the photo list is reloaded right after this.
                 _restoringSelection = true;
                 try { selected.IsSelected = true; }
@@ -202,6 +244,7 @@ public partial class ClassificationBrowserWindow : Window
             else
             {
                 _selectedLabelId = null;
+                _selectedTreeKey = null;
                 _selectedFilterIds = Array.Empty<string>();
                 filterChanged = true;
             }
@@ -255,6 +298,7 @@ public partial class ClassificationBrowserWindow : Window
         {
             _selectedFilterIds = selection.FilterIds;
             _selectedLabelId = selection.DecisionLabelId;
+            _selectedTreeKey = selection.Key;
             // Selecting a node only changes which photos are listed; the tree stays exactly as it is.
             await RefreshAsync(rebuildTree: false);
         }
