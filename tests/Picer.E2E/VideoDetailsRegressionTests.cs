@@ -92,6 +92,11 @@ public sealed class VideoDetailsRegressionTests(ITestOutputHelper output)
                     }
                     else
                     {
+                        model.SelectedVideoFace = card;
+                        await model.IgnoreVideoFaceCommand.ExecuteAsync(null);
+                        Assert.Equal("ignored", card.Record.AssignmentState);
+                        await model.UndoVideoFaceReviewAsync();
+                        Assert.Null(card.Record.AssignmentState);
                         await model.UndoVideoFaceReviewAsync();
                         Assert.Same(card, Assert.Single(model.VideoFaces));
                         Assert.Equal(1L, card.Record.AssignedPersonId);

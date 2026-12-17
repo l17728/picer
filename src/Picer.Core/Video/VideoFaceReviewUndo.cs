@@ -21,7 +21,7 @@ public sealed partial class VideoFaceTimelineService
         return new(before, after);
     }
 
-    public void UndoReviewBatch(VideoFaceReviewUndo receipt)
+    public VideoFaceReviewState[] UndoReviewBatch(VideoFaceReviewUndo receipt)
     {
         using var transaction = database.BeginTransaction();
         for (var index = 0; index < receipt.Before.Length; index++)
@@ -32,7 +32,9 @@ public sealed partial class VideoFaceTimelineService
                 throw new InvalidOperationException("video_face_review_undo_conflict");
             RestoreReviewState(before, after, transaction);
         }
+        var restored = receipt.Before.Select(face => ReadReviewState(face.FaceId, transaction)).ToArray();
         transaction.Commit();
+        return restored;
     }
 
     private VideoFaceReviewState ReadReviewState(long faceId, SqliteTransaction transaction)
