@@ -208,6 +208,40 @@ public sealed class MediaStreamingTests
     }
 
     [Fact]
+    public async Task RelayVideoFallsBackToSmallRangesAfterLargeRangeFailure()
+    {
+        var handler = new RelayRangeFallbackHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://relay.invalid/") };
+        using var gateway = new HttpIndexGateway(client) { UsesRelay = true };
+        var info = new RemoteMediaInfo(2L * HttpIndexGateway.RelayVideoBlockSize, "\"fixture\"", "video/mp4", true);
+        await using var reader = new ParallelMediaReader(gateway, 1, true, info);
+        await reader.ReadBlockAsync(0, CancellationToken.None);
+        await reader.ReadBlockAsync(1, CancellationToken.None);
+
+        Assert.Equal(HttpIndexGateway.RelayVideoBlockSize, handler.RangeSizes[0]);
+        Assert.Equal(9, handler.RangeSizes.Count);
+        Assert.All(handler.RangeSizes.Skip(1), size => Assert.Equal(HttpIndexGateway.RelayMediaRangeSize, size));
+    }
+
+    private sealed class RelayRangeFallbackHandler : HttpMessageHandler
+    {
+        public List<int> RangeSizes { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var range = request.Headers.Range!.Ranges.Single();
+            var size = checked((int)(range.To!.Value - range.From!.Value + 1));
+            RangeSizes.Add(size);
+            if (size > HttpIndexGateway.RelayMediaRangeSize)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(new byte[size]) };
+            response.Headers.ETag = new("\"fixture\"");
+            response.Content.Headers.ContentRange = new(range.From.Value, range.To.Value, 2L * HttpIndexGateway.RelayVideoBlockSize);
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
     public async Task PlayerRangeRetriesTransportTimeoutWhileSessionIsActive()
     {
         var attempts = 0;

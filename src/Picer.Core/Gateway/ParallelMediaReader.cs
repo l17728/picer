@@ -5,8 +5,10 @@ namespace Picer.Core.Gateway;
 /// <summary>Identity-bound blocks shared by seeks, prefetch and download; reconnects never mix source versions.</summary>
 public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, bool video, RemoteMediaInfo info, int concurrency = 2) : IAsyncDisposable
 {
+    private readonly HttpIndexGateway? _relayVideo = video && gateway is HttpIndexGateway { UsesRelay: true } relay ? relay : null;
     private readonly int _blockSize = video && gateway is HttpIndexGateway { UsesRelay: true }
-        ? HttpIndexGateway.RelayMediaRangeSize : MediaWire.BlockSize;
+        ? HttpIndexGateway.RelayVideoBlockSize : MediaWire.BlockSize;
+    private int _useSmallRelayRanges;
     private readonly LeaseHeartbeat _lease = new(gateway, info);
     private readonly SemaphoreSlim _network = new(Math.Clamp(concurrency, 1, 4));
     private readonly MediaPreviewCache _blocks = new(32 * 1024 * 1024);
@@ -33,18 +35,43 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
             {
                 try
                 {
-                    await using var source = await gateway.OpenMediaRangeAsync(id, video, Info, offset, count, ct).ConfigureAwait(false);
+                    await using var source = await OpenSourceAsync(offset, count, ct).ConfigureAwait(false);
                     var bytes = new byte[count];
                     await source.ReadExactlyAsync(bytes.AsMemory(), ct).ConfigureAwait(false);
                     AppLogger.Info($"Media block received; bytes={count}; queueMs={queueMs}; transferMs={timer.ElapsedMilliseconds - queueMs}; attempt={attempt}");
                     return bytes;
                 }
                 catch (Exception exception) when (attempt < 1 && !ct.IsCancellationRequested
-                    && exception is HttpRequestException or IOException or OperationCanceledException)
+                    && exception is HttpRequestException or IOException or TimeoutException or OperationCanceledException)
                 { await Task.Delay(150, ct).ConfigureAwait(false); }
             }
         }
         finally { _network.Release(); }
+    }
+
+    private async Task<Stream> OpenSourceAsync(long offset, int count, CancellationToken token)
+    {
+        if (_relayVideo is not null && count > HttpIndexGateway.RelayMediaRangeSize
+            && Volatile.Read(ref _useSmallRelayRanges) == 0)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(8));
+            try
+            {
+                return await _relayVideo.OpenRelayVideoBlockAsync(id, Info, offset, count, deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested &&
+                exception is TimeoutException or OperationCanceledException or HttpRequestException
+                {
+                    StatusCode: null or System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.BadGateway
+                        or System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout
+                })
+            {
+                Volatile.Write(ref _useSmallRelayRanges, 1);
+                AppLogger.Info($"Relay video reverted to small ranges; bytes={count}; type={exception.GetType().Name}");
+            }
+        }
+        return await gateway.OpenMediaRangeAsync(id, video, Info, offset, count, token).ConfigureAwait(false);
     }
 
     public async Task CopyRangeAsync(Stream output, long offset, long length, CancellationToken token)
@@ -65,7 +92,7 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
         var last = (offset + length - 1) / _blockSize;
         // Relay blocks are small. Keep a bounded queue behind the network gate
         // so an out-of-order response does not leave a connection idle.
-        var prefetch = _blockSize == HttpIndexGateway.RelayMediaRangeSize ? Concurrency * 2 : Concurrency;
+        var prefetch = _relayVideo is not null ? Concurrency * 2 : Concurrency;
         void FillWindow()
         {
             while (pending.Count < prefetch && next <= last)

@@ -102,6 +102,11 @@ public sealed partial class HttpIndexGateway
             length >= 0 && etag is { IsWeak: false } && response.Headers.TryGetValues("X-Picer-Media-Streaming", out var values) && values.Contains("1"));
     }
     public const int RelayMediaRangeSize = 128 * 1024;
+    internal const int RelayVideoBlockSize = 512 * 1024;
+
+    internal Task<Stream> OpenRelayVideoBlockAsync(long id, RemoteMediaInfo expected, long offset, int count,
+        CancellationToken token) =>
+        OpenMediaRangeCoreAsync(id, true, expected, offset, count, token);
 
     public async Task<Stream> OpenMediaRangeAsync(long id, bool video, RemoteMediaInfo expected, long offset, int count, CancellationToken token = default)
     {
