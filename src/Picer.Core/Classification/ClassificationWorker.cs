@@ -62,7 +62,6 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
         or System.Text.Json.JsonException
         || IsTransientMediaFailure(exception)
         || IsTransientModelFailure(exception)
-        || exception is IOException { Message: "model_http_429" }
         || exception is InvalidDataException invalid && invalid.Message is "classification_output_invalid"
             or "classification_empty_needs_review" or "classification_output_incomplete" or "classification_output_truncated"
             or "classification_evidence_invalid" or "classification_proposal_invalid";
@@ -72,8 +71,8 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
         or "media_service_stopping" or "media_reader_capacity";
 
     private static bool IsTransientModelFailure(Exception exception) => exception is IOException { Message:
-        "model_transport_unavailable" or "model_http_500" or "model_http_502" or "model_http_503" or "model_http_504" }
-        || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.InternalServerError
+        "model_transport_unavailable" or "model_http_429" or "model_http_500" or "model_http_502" or "model_http_503" or "model_http_504" }
+        || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests or System.Net.HttpStatusCode.InternalServerError
             or System.Net.HttpStatusCode.BadGateway or System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout };
 
     private async Task<bool> ProcessClusterAsync(CancellationToken cancellationToken)

@@ -33,6 +33,7 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     { var plan = _repo.Plan(Request(), Config); return _repo.Start(plan.Id, Request()); }
 
     [Theory]
+    [InlineData("model_http_429")]
     [InlineData("model_http_503")]
     [InlineData("model_transport_unavailable")]
     public async Task ModelOutageKeepsPhotoPendingAndWaitsForRestart(string error)
