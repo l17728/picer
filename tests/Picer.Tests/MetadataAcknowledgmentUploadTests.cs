@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.People;
+using Picer.Core.Search;
 
 namespace Picer.Tests;
 
@@ -196,6 +197,28 @@ public sealed class MetadataAcknowledgmentUploadTests
 
         Assert.Throws<InvalidOperationException>(() => db.ApplyManualCatalogReceipt(result));
         Assert.Equal("legacy-local", Assert.Single(Picer.Core.Search.SemanticEngine.GetTags(db)).Name);
+    }
+
+    [Fact]
+    public void CatalogReceiptReplacesLegacyDerivedAlbumWithTheServerIdentity()
+    {
+        using var db = new PicerDatabase(":memory:");
+        var source = db.AddSource(Path.GetTempPath());
+        var image = db.UpsertImage(new Picer.Core.Models.ImageRecord
+        {
+            SourceId = source.Id, Path = Path.Combine(Path.GetTempPath(), "legacy-album.jpg"),
+            ModifiedUtc = DateTime.UnixEpoch, IndexedUtc = DateTime.UnixEpoch
+        });
+        var tag = SemanticEngine.AddTag(db, "legacy");
+        SemanticEngine.AssignTag(db, image.Id, tag.Id);
+        Assert.Equal(1, SemanticEngine.BackfillTagAlbums(db));
+        var canonical = new Album { Id = 801, Name = tag.Name, CreatedUtc = DateTime.UtcNow,
+            Description = SemanticEngine.TagAlbumDescription };
+
+        db.ApplyManualCatalogReceipt(new(1, null, []) { Albums = [canonical] });
+
+        Assert.Equal(canonical.Id, Assert.Single(SemanticEngine.GetAlbums(db)).Id);
+        Assert.Equal(tag.Id, Assert.Single(SemanticEngine.GetImageTags(db, image.Id)).Id);
     }
 
     [Fact]

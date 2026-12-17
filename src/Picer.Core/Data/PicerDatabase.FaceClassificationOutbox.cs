@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Picer.Core.People;
+using Picer.Core.Search;
 using System.Text.Json;
 
 namespace Picer.Core.Data;
@@ -330,7 +331,7 @@ public sealed partial class PicerDatabase
         find.Transaction = transaction;
         find.Parameters.AddWithValue("$id", album.Id);
         find.Parameters.AddWithValue("$name", album.Name);
-        find.Parameters.AddWithValue("$marker", Picer.Core.Search.SemanticEngine.TagAlbumDescription);
+        find.Parameters.AddWithValue("$marker", SemanticEngine.TagAlbumDescription);
         var ids = new List<long>();
         using (var reader = find.ExecuteReader())
             while (reader.Read()) ids.Add(reader.GetInt64(0));
