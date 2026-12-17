@@ -15,16 +15,20 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
     private readonly MediaPreviewCache _probes = new(1024 * 1024);
     public RemoteMediaInfo Info { get; } = info;
     public int Concurrency { get; } = Math.Clamp(concurrency, 1, 4);
-    public Task<byte[]> ReadBlockAsync(long block, CancellationToken token) => _blocks.GetAsync(block.ToString(System.Globalization.CultureInfo.InvariantCulture), ct =>
+    public Task<byte[]> ReadBlockAsync(long block, CancellationToken token) =>
+        ReadBlockAsync(block, _blockSize, stream: false, token);
+
+    private Task<byte[]> ReadBlockAsync(long block, int blockSize, bool stream, CancellationToken token) =>
+        _blocks.GetAsync(FormattableString.Invariant($"{blockSize}:{block}"), ct =>
     {
-        var offset = checked(block * _blockSize);
+        var offset = checked(block * blockSize);
         if (block < 0) throw new ArgumentOutOfRangeException(nameof(block));
-        var count = (int)Math.Min(_blockSize, Info.Length - offset);
+        var count = (int)Math.Min(blockSize, Info.Length - offset);
         if (count <= 0) throw new ArgumentOutOfRangeException(nameof(block));
-        return ReadSourceAsync(offset, count, ct);
+        return ReadSourceAsync(offset, count, ct, stream);
     }, token);
 
-    private async Task<byte[]> ReadSourceAsync(long offset, int count, CancellationToken ct)
+    private async Task<byte[]> ReadSourceAsync(long offset, int count, CancellationToken ct, bool stream = false)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         await _network.WaitAsync(ct).ConfigureAwait(false);
@@ -35,7 +39,7 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
             {
                 try
                 {
-                    await using var source = await OpenSourceAsync(offset, count, ct).ConfigureAwait(false);
+                    await using var source = await OpenSourceAsync(offset, count, ct, stream).ConfigureAwait(false);
                     var bytes = new byte[count];
                     await source.ReadExactlyAsync(bytes.AsMemory(), ct).ConfigureAwait(false);
                     AppLogger.Info($"Media block received; bytes={count}; queueMs={queueMs}; transferMs={timer.ElapsedMilliseconds - queueMs}; attempt={attempt}");
@@ -49,7 +53,9 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
         finally { _network.Release(); }
     }
 
-    private async Task<Stream> OpenSourceAsync(long offset, int count, CancellationToken token)
+    private sealed class SmallRelayRangeRequired : Exception;
+
+    private async Task<Stream> OpenSourceAsync(long offset, int count, CancellationToken token, bool stream)
     {
         if (_relayVideo is not null && count > HttpIndexGateway.RelayMediaRangeSize
             && Volatile.Read(ref _useSmallRelayRanges) == 0)
@@ -71,6 +77,8 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
                 AppLogger.Info($"Relay video reverted to small ranges; bytes={count}; type={exception.GetType().Name}");
             }
         }
+        if (stream && _relayVideo is not null && count > HttpIndexGateway.RelayMediaRangeSize)
+            throw new SmallRelayRangeRequired();
         return await gateway.OpenMediaRangeAsync(id, video, Info, offset, count, token).ConfigureAwait(false);
     }
 
@@ -86,40 +94,50 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
             await output.WriteAsync(bytes, token).ConfigureAwait(false);
             return;
         }
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = new Dictionary<long, Task<byte[]>>();
-        var next = offset / _blockSize;
-        var last = (offset + length - 1) / _blockSize;
-        // Relay blocks are small. Keep a bounded queue behind the network gate
-        // so an out-of-order response does not leave a connection idle.
-        var prefetch = _relayVideo is not null ? Concurrency * 2 : Concurrency;
-        void FillWindow()
+        var blockSize = Volatile.Read(ref _useSmallRelayRanges) == 0 ? _blockSize : HttpIndexGateway.RelayMediaRangeSize;
+        try { await CopyBlocksAsync(blockSize).ConfigureAwait(false); }
+        catch (SmallRelayRangeRequired)
         {
-            while (pending.Count < prefetch && next <= last)
-            {
-                pending.Add(next, ReadBlockAsync(next, request.Token));
-                next++;
-            }
+            // Continue after bytes already written. Retrying the whole player
+            // request would duplicate data or discard a usable response.
+            await CopyBlocksAsync(HttpIndexGateway.RelayMediaRangeSize).ConfigureAwait(false);
         }
-        try
+
+        async Task CopyBlocksAsync(int size)
         {
-            FillWindow();
-            while (length > 0)
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var pending = new Dictionary<long, Task<byte[]>>();
+            var next = offset / size;
+            var last = (offset + length - 1) / size;
+            var prefetch = _relayVideo is not null ? Concurrency * 2 : Concurrency;
+            void FillWindow()
             {
-                var blockId = offset / _blockSize;
-                var bytes = await pending[blockId].ConfigureAwait(false);
-                pending.Remove(blockId);
-                var start = (int)(offset % _blockSize);
-                var count = (int)Math.Min(length, bytes.Length - start);
+                while (pending.Count < prefetch && next <= last)
+                {
+                    pending.Add(next, ReadBlockAsync(next, size, stream: true, request.Token));
+                    next++;
+                }
+            }
+            try
+            {
                 FillWindow();
-                await output.WriteAsync(bytes.AsMemory(start, count), token).ConfigureAwait(false);
-                offset += count; length -= count;
+                while (length > 0)
+                {
+                    var blockId = offset / size;
+                    var bytes = await pending[blockId].ConfigureAwait(false);
+                    pending.Remove(blockId);
+                    var start = (int)(offset % size);
+                    var count = (int)Math.Min(length, bytes.Length - start);
+                    FillWindow();
+                    await output.WriteAsync(bytes.AsMemory(start, count), token).ConfigureAwait(false);
+                    offset += count; length -= count;
+                }
             }
-        }
-        finally
-        {
-            request.Cancel();
-            try { await Task.WhenAll(pending.Values).ConfigureAwait(false); } catch (Exception) { }
+            finally
+            {
+                request.Cancel();
+                try { await Task.WhenAll(pending.Values).ConfigureAwait(false); } catch (Exception) { }
+            }
         }
     }
     public async Task DownloadAsync(string destination, CancellationToken token)

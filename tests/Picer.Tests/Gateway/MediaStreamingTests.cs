@@ -223,18 +223,53 @@ public sealed class MediaStreamingTests
         Assert.All(handler.RangeSizes.Skip(1), size => Assert.Equal(HttpIndexGateway.RelayMediaRangeSize, size));
     }
 
+    [Fact]
+    public async Task RelayVideoStreamsSmallRangesAfterFallbackWithoutRepeatingDeliveredBytes()
+    {
+        const int large = HttpIndexGateway.RelayVideoBlockSize;
+        const int small = HttpIndexGateway.RelayMediaRangeSize;
+        var handler = new RelayRangeFallbackHandler { FailFromOffset = large };
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://relay.invalid/") };
+        using var gateway = new HttpIndexGateway(client) { UsesRelay = true };
+        var info = new RemoteMediaInfo(2L * large, "\"fixture\"", "video/mp4", true);
+        await using var reader = new ParallelMediaReader(gateway, 1, true, info, concurrency: 1);
+        using var output = new RecordingRangeStream();
+
+        await reader.CopyRangeAsync(output, 0, info.Length, CancellationToken.None);
+
+        Assert.Equal([large, small, small, small, small], output.WriteSizes);
+        for (var i = 0; i < info.Length / small; i++)
+            Assert.All(output.GetBuffer().AsSpan(i * small, small).ToArray(), b => Assert.Equal((byte)(i + 1), b));
+    }
+
+    private sealed class RecordingRangeStream : MemoryStream
+    {
+        public List<int> WriteSizes { get; } = [];
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            WriteSizes.Add(buffer.Length);
+            return base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
     private sealed class RelayRangeFallbackHandler : HttpMessageHandler
     {
         public List<int> RangeSizes { get; } = [];
+        public long FailFromOffset { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var range = request.Headers.Range!.Ranges.Single();
             var size = checked((int)(range.To!.Value - range.From!.Value + 1));
             RangeSizes.Add(size);
-            if (size > HttpIndexGateway.RelayMediaRangeSize)
+            if (size > HttpIndexGateway.RelayMediaRangeSize && range.From.Value >= FailFromOffset)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
-            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(new byte[size]) };
+            var offset = range.From.Value;
+            var content = new byte[size];
+            for (var i = 0; i < content.Length; i++)
+                content[i] = (byte)((offset + i) / HttpIndexGateway.RelayMediaRangeSize + 1);
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(content) };
             response.Headers.ETag = new("\"fixture\"");
             response.Content.Headers.ContentRange = new(range.From.Value, range.To.Value, 2L * HttpIndexGateway.RelayVideoBlockSize);
             return Task.FromResult(response);
