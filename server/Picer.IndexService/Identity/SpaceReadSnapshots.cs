@@ -2,6 +2,7 @@ using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.People;
 using Picer.Core.Search;
+using System.Globalization;
 
 namespace Picer.IndexService.Identity;
 
@@ -65,7 +66,7 @@ public sealed class SpaceReadSnapshots : IDisposable
         }
     }
 
-    public object ReadCatalog(PicerDatabase live, AuthorizedDevice device, string name, string path, bool embeddings, bool models)
+    public object ReadCatalog(PicerDatabase live, AuthorizedDevice device, string name, string path, IQueryCollection query)
     {
         using (Enter())
         {
@@ -76,11 +77,24 @@ public sealed class SpaceReadSnapshots : IDisposable
                 "/api/gateway/v1/tags" => SemanticEngine.GetTags(snapshot),
                 "/api/gateway/v1/albums" => SemanticEngine.GetAlbums(snapshot),
                 "/api/gateway/v1/browser-metadata" => IndexApiHandlers.ReadBrowseMetadata(snapshot),
+                "/api/gateway/v1/people" when query.TryGetValue("view", out var view) =>
+                    ReadPeopleView(snapshot, view.ToString(), query),
                 "/api/gateway/v1/people" => new PeopleService(snapshot).GetAll(),
-                "/api/gateway/v1/metadata" => IndexApiHandlers.ReadMetadata(snapshot, embeddings, models),
+                "/api/gateway/v1/metadata" => IndexApiHandlers.ReadMetadata(snapshot,
+                    query["includeEmbeddings"] == "true", query["includeFaceModels"] == "true"),
                 _ => throw new ArgumentException("invalid_snapshot_route")
             };
         }
+    }
+
+    private static GatewayPeopleBrowseSnapshot ReadPeopleView(PicerDatabase snapshot, string view, IQueryCollection query)
+    {
+        var personId = 0L;
+        var limit = 500;
+        if (query.TryGetValue("personId", out var person) && !long.TryParse(person.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out personId)
+            || query.TryGetValue("limit", out var size) && !int.TryParse(size.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out limit))
+            throw new ArgumentException("invalid_people_browse_query");
+        return GatewayPeopleBrowseSnapshotReader.Read(snapshot, view, query["modelVersion"].FirstOrDefault(), personId, limit);
     }
 
     private Entry Find(PicerDatabase live, AuthorizedDevice device, string name)

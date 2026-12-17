@@ -1,5 +1,9 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
 using Picer.Core.Data;
+using Picer.Core.Gateway;
 using Picer.Core.Models;
+using Picer.Core.People;
 using Picer.IndexService.Identity;
 
 namespace Picer.Tests;
@@ -44,6 +48,25 @@ public sealed class SpaceReadSnapshotTests : IDisposable
         var current = _snapshots.ReadChanges(_database, _device, new(first.Epoch, first.Through, MetadataRevision: first.MetadataRevision));
         Assert.Null(current.Snapshot); Assert.Empty(current.Items);
         Assert.Single(Directory.EnumerateFiles(Path.Combine(_root, "read-snapshots"), "*.db"));
+    }
+
+    [Theory]
+    [InlineData("pending")]
+    [InlineData("ignored")]
+    [InlineData("person")]
+    [InlineData("summary")]
+    public void PeopleCatalogCutPreservesBrowseResponseShape(string view)
+    {
+        var first = _snapshots.ReadChanges(_database, _device, new());
+        var query = new QueryCollection(new Dictionary<string, StringValues>
+        {
+            ["view"] = view, ["modelVersion"] = "insightface-arcface", ["personId"] = "1", ["limit"] = "60"
+        });
+        const string path = "/api/gateway/v1/people";
+        var result = _snapshots.ReadCatalog(_database, _device, first.Snapshot!, path, query);
+        Assert.IsType<GatewayPeopleBrowseSnapshot>(result);
+        Assert.IsAssignableFrom<IReadOnlyList<PersonSummary>>(
+            _snapshots.ReadCatalog(_database, _device, first.Snapshot!, path, QueryCollection.Empty));
     }
 
     [Fact]

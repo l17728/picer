@@ -243,7 +243,7 @@ public static class AccountServiceHost
                     return Results.Json(snapshots.ReadChanges(database, device, change, () => lease.Runtime.Purging));
                 }
                 var catalog = snapshots.ReadCatalog(database, device, context.Request.Headers["X-Picer-Read-Snapshot"].ToString(), relative,
-                    context.Request.Query["includeEmbeddings"] == "true", context.Request.Query["includeFaceModels"] == "true");
+                    context.Request.Query);
                 return catalog is Picer.Core.Gateway.GatewayMetadata metadata
                     ? MetadataTransferResults.Create(context, metadata) : Results.Json(catalog);
             }
