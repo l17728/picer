@@ -100,7 +100,8 @@ public static class SemanticEngine
     }
 
     public static IReadOnlyList<Tag> ApplyPhotoTagChanges(PicerDatabase db, IReadOnlyCollection<long> imageIds,
-        IReadOnlyCollection<(string Name, bool Assigned)> changes, SqliteTransaction transaction)
+        IReadOnlyCollection<(string Name, bool Assigned)> changes, SqliteTransaction transaction,
+        bool ensureTagAlbums = false)
     {
         var tags = GetTags(db, transaction);
         var affected = new List<Tag>();
@@ -122,7 +123,7 @@ public static class SemanticEngine
             if (tag is null) continue;
             affected.Add(tag);
             var linkedAlbum = FindAlbumByName(db, tag.Name, transaction);
-            if (linkedAlbum is null && change.Assigned)
+            if (linkedAlbum is null && change.Assigned && ensureTagAlbums)
             {
                 linkedAlbum = AddAlbum(db, tag.Name, TagAlbumDescription, transaction: transaction);
                 using var seed = db.Command("""

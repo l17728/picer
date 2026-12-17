@@ -181,7 +181,7 @@ public sealed partial class SpaceSyncApi
                 var normalized = changes.Select(tag => (RequireName(tag?.Name), tag!.Assigned)).ToArray();
                 if (normalized.Select(tag => tag.Item1).Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Length)
                     throw new ArgumentException("catalog_tags_ambiguous");
-                tags = SemanticEngine.ApplyPhotoTagChanges(database, ids, normalized, transaction);
+                tags = SemanticEngine.ApplyPhotoTagChanges(database, ids, normalized, transaction, ensureTagAlbums: true);
                 break;
             default:
                 throw new ArgumentException("catalog_action_invalid");
