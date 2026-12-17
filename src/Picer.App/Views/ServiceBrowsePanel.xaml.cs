@@ -59,6 +59,15 @@ public partial class ServiceBrowsePanel : UserControl
         if (!e.Handled) e.Handled = HandleShortcut(e.Key, Keyboard.Modifiers);
     }
 
+    private void Photos_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source ||
+            ItemsControl.ContainerFromElement(Photos, source) is not ListBoxItem { DataContext: ServicePhotoItem item }) return;
+        if (!ViewModel.PreviewCommand.CanExecute(item)) return;
+        e.Handled = true;
+        ViewModel.PreviewCommand.Execute(item);
+    }
+
     internal bool HandleShortcut(Key key, ModifierKeys modifiers)
     {
         if (modifiers == ModifierKeys.Control && key == Key.F)
