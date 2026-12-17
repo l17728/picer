@@ -5,6 +5,8 @@ namespace Picer.Core.Gateway;
 /// <summary>Identity-bound blocks shared by seeks, prefetch and download; reconnects never mix source versions.</summary>
 public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, bool video, RemoteMediaInfo info, int concurrency = 2) : IAsyncDisposable
 {
+    private readonly int _blockSize = video && gateway is HttpIndexGateway { UsesRelay: true }
+        ? HttpIndexGateway.RelayMediaRangeSize : MediaWire.BlockSize;
     private readonly LeaseHeartbeat _lease = new(gateway, info);
     private readonly SemaphoreSlim _network = new(Math.Clamp(concurrency, 1, 4));
     private readonly MediaPreviewCache _blocks = new(32 * 1024 * 1024);
@@ -13,9 +15,9 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
     public int Concurrency { get; } = Math.Clamp(concurrency, 1, 4);
     public Task<byte[]> ReadBlockAsync(long block, CancellationToken token) => _blocks.GetAsync(block.ToString(System.Globalization.CultureInfo.InvariantCulture), ct =>
     {
-        var offset = checked(block * MediaWire.BlockSize);
+        var offset = checked(block * _blockSize);
         if (block < 0) throw new ArgumentOutOfRangeException(nameof(block));
-        var count = (int)Math.Min(MediaWire.BlockSize, Info.Length - offset);
+        var count = (int)Math.Min(_blockSize, Info.Length - offset);
         if (count <= 0) throw new ArgumentOutOfRangeException(nameof(block));
         return ReadSourceAsync(offset, count, ct);
     }, token);
@@ -59,11 +61,14 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
         }
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = new Dictionary<long, Task<byte[]>>();
-        var next = offset / MediaWire.BlockSize;
-        var last = (offset + length - 1) / MediaWire.BlockSize;
+        var next = offset / _blockSize;
+        var last = (offset + length - 1) / _blockSize;
+        // Relay blocks are small. Keep a bounded queue behind the network gate
+        // so an out-of-order response does not leave a connection idle.
+        var prefetch = _blockSize == HttpIndexGateway.RelayMediaRangeSize ? Concurrency * 2 : Concurrency;
         void FillWindow()
         {
-            while (pending.Count < Concurrency && next <= last)
+            while (pending.Count < prefetch && next <= last)
             {
                 pending.Add(next, ReadBlockAsync(next, request.Token));
                 next++;
@@ -74,10 +79,10 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
             FillWindow();
             while (length > 0)
             {
-                var blockId = offset / MediaWire.BlockSize;
+                var blockId = offset / _blockSize;
                 var bytes = await pending[blockId].ConfigureAwait(false);
                 pending.Remove(blockId);
-                var start = (int)(offset % MediaWire.BlockSize);
+                var start = (int)(offset % _blockSize);
                 var count = (int)Math.Min(length, bytes.Length - start);
                 FillWindow();
                 await output.WriteAsync(bytes.AsMemory(start, count), token).ConfigureAwait(false);
@@ -101,7 +106,7 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
                 await Parallel.ForEachAsync(Blocks(), new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = token }, async (block, ct) =>
                 {
                     var bytes = await ReadBlockAsync(block, ct).ConfigureAwait(false);
-                    await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, block * MediaWire.BlockSize, ct).ConfigureAwait(false);
+                    await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, block * _blockSize, ct).ConfigureAwait(false);
                 }).ConfigureAwait(false);
                 await file.FlushAsync(token).ConfigureAwait(false);
             }
@@ -111,7 +116,7 @@ public sealed class ParallelMediaReader(IRangeMediaGateway gateway, long id, boo
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     private IEnumerable<long> Blocks()
-    { for (long i = 0; i < Info.Length / MediaWire.BlockSize + (Info.Length % MediaWire.BlockSize == 0 ? 0 : 1); i++) yield return i; }
+    { for (long i = 0; i < Info.Length / _blockSize + (Info.Length % _blockSize == 0 ? 0 : 1); i++) yield return i; }
     public void Clear() { _blocks.Clear(); _probes.Clear(); }
     public async ValueTask DisposeAsync() { Clear(); await _lease.DisposeAsync().ConfigureAwait(false); }
 

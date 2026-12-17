@@ -36,12 +36,15 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
                 }
                 if (frame.Kind != "request") throw new InvalidDataException("relay_request_required");
                 var query = DeviceAuthorization.ReadDocument<RelayIndexQuery>(plain, 64 * 1024);
-                var asset = RelayIndexQuery.TryAsset(query.Path, out _, out _);
+                var asset = RelayIndexQuery.TryAsset(query.Path, out _, out var video);
                 if (!RelayIndexQuery.IsSupported(query.Method, query.Path) || query.Method == "GET" && !asset && query.Body is not null)
                     throw new InvalidDataException("relay_query_unsupported");
                 if (!queries.TryStart(requestId, operation, frame.ExpiresUtc, async requestToken =>
                 {
+                    using var trace = asset && video && query.Method == "GET"
+                        ? new Picer.Core.Logging.MediaReadTrace("relay-video-source", traceId: requestId.ToString("N")) : null;
                     var peer = await client.ResolveRelayPeerAsync(invite.GuiDeviceId, requestToken);
+                    trace?.Mark("peer_authorized");
                     try
                     {
                         var result = asset || query.Path == RelayIndexQuery.LeasePath
@@ -49,8 +52,10 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
                             : await ReadAsync(query, peer, requestToken);
                         try
                         {
+                            trace?.Mark("range_read_and_encoded", result.Length);
                             await RelayResponseFrames.SendAsync(crypto, requestId, operation, result,
                                 (part, ct) => wire.SendAsync(RelayWireProtocol.ForEncryptedFrame(part), ct, queries.SessionToken), requestToken);
+                            trace?.Mark("response_sent", result.Length);
                         }
                         finally { CryptographicOperations.ZeroMemory(result); }
                     }

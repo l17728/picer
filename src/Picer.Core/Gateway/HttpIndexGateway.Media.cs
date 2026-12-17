@@ -101,11 +101,12 @@ public sealed partial class HttpIndexGateway
         return new(length, etag?.ToString() ?? "", response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream",
             length >= 0 && etag is { IsWeak: false } && response.Headers.TryGetValues("X-Picer-Media-Streaming", out var values) && values.Contains("1"));
     }
+    public const int RelayMediaRangeSize = 128 * 1024;
+
     public async Task<Stream> OpenMediaRangeAsync(long id, bool video, RemoteMediaInfo expected, long offset, int count, CancellationToken token = default)
     {
         if (!expected.SupportsStreaming || offset < 0 || count <= 0 || offset > expected.Length - count) throw new ArgumentOutOfRangeException(nameof(offset));
-        const int relayRangeSize = 128 * 1024;
-        if (UsesRelay && count > relayRangeSize && count <= RelayResponseFrames.MaximumResponseBytes - 4096)
+        if (UsesRelay && count > RelayMediaRangeSize && count <= RelayResponseFrames.MaximumResponseBytes - 4096)
         {
             // The relay carries each response in an encrypted WebSocket message.
             // Keep wire ranges small while preserving the caller's block and identity.
@@ -115,7 +116,7 @@ public sealed partial class HttpIndexGateway
                 output.SetLength(count);
                 for (var copied = 0; copied < count;)
                 {
-                    var partSize = Math.Min(relayRangeSize, count - copied);
+                    var partSize = Math.Min(RelayMediaRangeSize, count - copied);
                     await using var part = await OpenMediaRangeCoreAsync(id, video, expected, offset + copied, partSize, token)
                         .ConfigureAwait(false);
                     await part.ReadExactlyAsync(output.GetBuffer().AsMemory(copied, partSize), token).ConfigureAwait(false);

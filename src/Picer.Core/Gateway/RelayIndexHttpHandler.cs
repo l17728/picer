@@ -67,7 +67,7 @@ public sealed class RelayIndexHttpHandler : HttpMessageHandler
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _closed.Token);
             JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: linked.Token).ConfigureAwait(false);
-            var asset = RelayIndexQuery.TryAsset(path, out _, out _);
+            var asset = RelayIndexQuery.TryAsset(path, out _, out var video);
             if (asset && request.Method == HttpMethod.Get)
             {
                 var range = request.Headers.Range;
@@ -78,7 +78,11 @@ public sealed class RelayIndexHttpHandler : HttpMessageHandler
                 body = JsonSerializer.SerializeToElement(new RelayAssetRange(match.First().ToString(), from, (int)(to - from + 1)), DeviceAuthorization.Json);
             }
             var query = JsonSerializer.SerializeToUtf8Bytes(new RelayIndexQuery(request.Method.Method, path, body), DeviceAuthorization.Json);
-            var response = await _requests.RequestAsync(Guid.NewGuid(), query, linked.Token).ConfigureAwait(false);
+            var requestId = Guid.NewGuid();
+            using var trace = asset && video && request.Method == HttpMethod.Get
+                ? new Picer.Core.Logging.MediaReadTrace("relay-video-gui", traceId: requestId.ToString("N")) : null;
+            var response = await _requests.RequestAsync(requestId, query, linked.Token).ConfigureAwait(false);
+            trace?.Mark("response_received", response.Length);
             if (asset || path == RelayIndexQuery.LeasePath) return RelayAssetResponse.Decode(response);
             if (RelayIndexQuery.TryPhoto(path, out _, out _) || RelayIndexQuery.TryVideoThumbnail(path, out _))
                 return RelayPhotoResponse.Decode(response);

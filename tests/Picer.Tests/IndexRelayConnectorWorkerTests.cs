@@ -202,6 +202,9 @@ public sealed class IndexRelayConnectorWorkerTests
                 }
                 await using (var reader = new ParallelMediaReader(secondGateway, video.Id, true, videoInfo, 3))
                 {
+                    var rangeSize = HttpIndexGateway.RelayMediaRangeSize;
+                    Assert.Equal(videoBytes.AsSpan(rangeSize, rangeSize).ToArray(),
+                        await reader.ReadBlockAsync(1, deadline.Token));
                     using var downloaded = new MemoryStream();
                     await reader.CopyRangeAsync(downloaded, 0, videoInfo.Length, deadline.Token);
                     Assert.Equal(videoBytes, downloaded.ToArray());
