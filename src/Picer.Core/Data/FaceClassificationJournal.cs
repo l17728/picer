@@ -68,11 +68,17 @@ internal sealed class FaceClassificationJournal(string directory)
 
     // Null means the journal has no matching photo operation, so the caller
     // may look in the database. False means the newest entry is being claimed.
-    public bool? CancelLastPhotoClassification(string epoch)
+    public bool? CancelLastPhotoClassification(string epoch) =>
+        CancelLast(entry => IsPhotoClassification(entry, epoch));
+
+    public bool? CancelVideoNaming(string epoch, string operationId) =>
+        CancelLast(entry => entry.Epoch == epoch && entry.Id == operationId && entry.Change.Action == "create_video_person");
+
+    private bool? CancelLast(Func<StagedFaceClassification, bool> matches)
     {
         lock (WriteGate)
         {
-            var last = Read().LastOrDefault(item => IsPhotoClassification(item.Entry, epoch));
+            var last = Read().LastOrDefault(item => matches(item.Entry));
             if (last.Path is null) return null;
             if (Path.GetExtension(last.Path) != ".json") return false;
             try { File.Move(last.Path, Path.ChangeExtension(last.Path, ".cancelled")); }

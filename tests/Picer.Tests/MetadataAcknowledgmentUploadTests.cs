@@ -8,6 +8,32 @@ namespace Picer.Tests;
 
 public sealed class MetadataAcknowledgmentUploadTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void VideoNamingCancellationTargetsOnlyAnUnsentOperation(bool import, bool attempted)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "video-naming-cancel-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var database = new PicerDatabase(Path.Combine(root, "mirror.db"));
+            const string epoch = "fixture";
+            database.SaveMirrorCheckpoint(new(epoch, 0, 0));
+            var video = database.StageFaceClassification(epoch, new([7], "create_video_person", NewPersonName: "测试人物"));
+            var photo = database.StageFaceClassification(epoch, new([8], "ignore"));
+            if (import)
+                database.ImportStagedFaceClassifications(new(System.Text.Json.JsonSerializerDefaults.Web), CancellationToken.None);
+            if (attempted) Assert.True(database.MarkFaceClassificationAttempted(video));
+            Assert.False(database.CancelUnsentVideoNaming(epoch, photo));
+            Assert.False(database.CancelUnsentVideoNaming("different-epoch", video));
+            Assert.Equal(!attempted, database.CancelUnsentVideoNaming(epoch, video));
+            Assert.Equal(attempted, database.GetQueuedVideoPersonFaceIds().Contains(7));
+            Assert.Equal("pending", database.GetFaceClassificationState(photo));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void UndoSelectsEarlierAcknowledgedDecisionsAfterACompletedOrConflictedUndo()
     {

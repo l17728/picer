@@ -224,6 +224,20 @@ public sealed partial class PicerDatabase
         return command.ExecuteNonQuery() == 1;
     }
 
+    public bool CancelUnsentVideoNaming(string epoch, string operationId)
+    {
+        if (!_isInMemory && FaceJournal.CancelVideoNaming(epoch, operationId) is { } journalResult)
+            return journalResult;
+        using var command = Command("""
+            UPDATE face_classification_outbox SET state='canceled'
+            WHERE operation_id=$id AND epoch=$epoch AND route='confirm-new-video'
+                AND state='pending' AND attempted=0
+            """);
+        command.Parameters.AddWithValue("$id", operationId);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        return command.ExecuteNonQuery() == 1;
+    }
+
     public (int Pending, int Review) GetFaceClassificationQueueCounts()
         => GetManualOperationQueueCounts(catalog: false);
 
