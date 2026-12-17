@@ -42,7 +42,7 @@ internal sealed class RelayLocalIndexReader(IndexApiHandlers handlers)
                 if (!queries.TryStart(requestId, operation, frame.ExpiresUtc, async requestToken =>
                 {
                     using var trace = asset && video && query.Method == "GET"
-                        ? new Picer.Core.Logging.MediaReadTrace("relay-video-source", traceId: requestId.ToString("N")) : null;
+                        ? new Picer.Core.Logging.MediaReadTrace("relay-video-source", traceId: operation.ToString("N")) : null;
                     var peer = await client.ResolveRelayPeerAsync(invite.GuiDeviceId, requestToken);
                     trace?.Mark("peer_authorized");
                     try

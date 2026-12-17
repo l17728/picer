@@ -78,10 +78,10 @@ public sealed class RelayIndexHttpHandler : HttpMessageHandler
                 body = JsonSerializer.SerializeToElement(new RelayAssetRange(match.First().ToString(), from, (int)(to - from + 1)), DeviceAuthorization.Json);
             }
             var query = JsonSerializer.SerializeToUtf8Bytes(new RelayIndexQuery(request.Method.Method, path, body), DeviceAuthorization.Json);
-            var requestId = Guid.NewGuid();
+            var operation = Guid.NewGuid();
             using var trace = asset && video && request.Method == HttpMethod.Get
-                ? new Picer.Core.Logging.MediaReadTrace("relay-video-gui", traceId: requestId.ToString("N")) : null;
-            var response = await _requests.RequestAsync(requestId, query, linked.Token).ConfigureAwait(false);
+                ? new Picer.Core.Logging.MediaReadTrace("relay-video-gui", traceId: operation.ToString("N")) : null;
+            var response = await _requests.RequestAsync(operation, query, linked.Token).ConfigureAwait(false);
             trace?.Mark("response_received", response.Length);
             if (asset || path == RelayIndexQuery.LeasePath) return RelayAssetResponse.Decode(response);
             if (RelayIndexQuery.TryPhoto(path, out _, out _) || RelayIndexQuery.TryVideoThumbnail(path, out _))
