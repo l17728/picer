@@ -122,6 +122,19 @@ public static class SemanticEngine
             if (tag is null) continue;
             affected.Add(tag);
             var linkedAlbum = FindAlbumByName(db, tag.Name, transaction);
+            if (linkedAlbum is null && change.Assigned)
+            {
+                linkedAlbum = AddAlbum(db, tag.Name, TagAlbumDescription, transaction: transaction);
+                using var seed = db.Command("""
+                    INSERT INTO album_images(album_id,image_id,added_utc)
+                    SELECT $album,image_id,$utc FROM image_tags WHERE tag_id=$tag
+                    """);
+                seed.Transaction = transaction;
+                seed.Parameters.AddWithValue("$album", linkedAlbum.Id);
+                seed.Parameters.AddWithValue("$tag", tag.Id);
+                seed.Parameters.AddWithValue("$utc", Fmt(DateTime.UtcNow));
+                seed.ExecuteNonQuery();
+            }
             if (linkedAlbum?.Description != TagAlbumDescription) linkedAlbum = null;
             foreach (var id in imageIds)
             {

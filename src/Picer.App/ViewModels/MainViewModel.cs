@@ -341,6 +341,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task BackfillTagAlbumsAsync()
     {
+        if (_services.ServiceMode && _services.SyncClient is { UsesAccountSpace: true }) return;
         var created = await UiWork.RunDatabaseAsync(() => SemanticEngine.BackfillTagAlbums(_db));
         if (created > 0) AppLogger.Info($"Tag album backfill created {created} user-tag albums");
     }

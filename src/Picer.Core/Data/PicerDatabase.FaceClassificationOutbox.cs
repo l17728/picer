@@ -289,6 +289,7 @@ public sealed partial class PicerDatabase
         }
         foreach (var album in receipt.Albums ?? [])
         {
+            ClearLegacyDerivedAlbumConflict(album, transaction);
             CheckIdentity("SELECT id,name FROM albums WHERE id=$id OR name=$name", album.Id, album.Name);
             UpsertMirroredAlbum(album, transaction);
         }
@@ -306,5 +307,39 @@ public sealed partial class PicerDatabase
                 if (reader.GetInt64(0) != id || reader.GetString(1) != name)
                     throw new InvalidOperationException("catalog_mirror_identity_conflict");
         }
+    }
+
+    private void ClearLegacyDerivedAlbumConflict(Album album, SqliteTransaction transaction)
+    {
+        // Older clients backfilled automatic albums in the account mirror, including
+        // unconfirmed add registers. Only discard an entirely derived copy.
+        using var find = Command("""
+            SELECT a.id FROM albums a JOIN tags t ON t.name=a.name
+            WHERE (a.id=$id OR a.name=$name) AND (a.id<>$id OR a.name<>$name)
+              AND a.description=$marker AND a.creator_id IS NULL
+              AND EXISTS (SELECT 1 FROM metadata_edits e WHERE e.kind='album-link' AND e.entity_id=a.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM metadata_edits e WHERE e.kind='album-link' AND e.entity_id=a.id
+                  AND (e.server_version<>0 OR e.base_version<>0 OR e.value<>'1'
+                       OR NOT EXISTS (SELECT 1 FROM image_tags it WHERE it.tag_id=t.id AND CAST(it.image_id AS TEXT)=e.field)))
+              AND NOT EXISTS (
+                  SELECT 1 FROM album_images ai WHERE ai.album_id=a.id
+                  AND NOT EXISTS (SELECT 1 FROM metadata_edits e WHERE e.kind='album-link'
+                                  AND e.entity_id=a.id AND e.field=CAST(ai.image_id AS TEXT)))
+            """);
+        find.Transaction = transaction;
+        find.Parameters.AddWithValue("$id", album.Id);
+        find.Parameters.AddWithValue("$name", album.Name);
+        find.Parameters.AddWithValue("$marker", Picer.Core.Search.SemanticEngine.TagAlbumDescription);
+        var ids = new List<long>();
+        using (var reader = find.ExecuteReader())
+            while (reader.Read()) ids.Add(reader.GetInt64(0));
+        using var remove = Command("""
+            DELETE FROM metadata_edits WHERE kind='album-link' AND entity_id IN (SELECT value FROM json_each($ids));
+            DELETE FROM albums WHERE id IN (SELECT value FROM json_each($ids));
+            """);
+        remove.Transaction = transaction;
+        remove.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        remove.ExecuteNonQuery();
     }
 }

@@ -196,6 +196,17 @@ public sealed class AccountFaceConfirmationTests
                     new(new([new(ClassificationMatchMode.All, [$"user.tag.{tagId}"])], []))).Matched);
             }
 
+            using (var database = new PicerDatabase(databasePath))
+                Picer.Core.Search.SemanticEngine.AddTag(database, "历史标签");
+            using var legacyTagged = await PostClassificationAsync(editor, "catalog/edit-durable",
+                new ManualCatalogChange("photo-tags", null, [1], [new("历史标签", true)]), Guid.NewGuid().ToString("N"));
+            legacyTagged.EnsureSuccessStatusCode();
+            var legacyReceipt = await legacyTagged.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
+            var legacyAlbum = Assert.Single(legacyReceipt!.Albums!);
+            Assert.Contains(legacyReceipt.Edits, edit => edit.Kind == "album-link" && edit.EntityId == legacyAlbum.Id && edit.Value == "1");
+            using (var database = new PicerDatabase(databasePath))
+                Assert.Equal(1, Picer.Core.Search.SemanticEngine.GetAlbumImageCount(database, legacyAlbum.Id));
+
             using var staleRejection = await PostClassificationAsync(editor, "classify-durable",
                 new FaceClassificationChange([1], "reject", confirmed.Person.Id), Guid.NewGuid().ToString("N"));
             Assert.Equal(HttpStatusCode.Conflict, staleRejection.StatusCode);
