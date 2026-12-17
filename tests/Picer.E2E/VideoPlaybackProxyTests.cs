@@ -52,6 +52,21 @@ public sealed class VideoPlaybackProxyTests
     }
 
     [Fact]
+    public async Task LoopbackPlayer_FlushesFirstBytesBeforeSlowBlock()
+    {
+        var source = new TestSource { BlockLargeReads = true };
+        await using var reader = new ParallelMediaReader(source, 1, true, source.Info);
+        await using var proxy = await VideoPlaybackProxy.StartAsync(reader, CancellationToken.None);
+        using var client = new HttpClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var response = await client.GetAsync(proxy.Url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        await using var body = await response.Content.ReadAsStreamAsync(deadline.Token);
+        await body.ReadExactlyAsync(new byte[64 * 1024], deadline.Token);
+        await proxy.FirstRead.WaitAsync(deadline.Token);
+        Assert.Equal(64 * 1024, source.Bytes);
+    }
+
+    [Fact]
     public async Task LoopbackPlayer_CancellationStopsUpstreamRead()
     {
         var source = new TestSource { Block = true };
@@ -72,13 +87,14 @@ public sealed class VideoPlaybackProxyTests
         public int Requests;
         public long Bytes;
         public bool Block;
+        public bool BlockLargeReads;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<RemoteMediaInfo> GetMediaInfoAsync(long id, bool video, CancellationToken token = default) => Task.FromResult(Info);
         public async Task<Stream> OpenMediaRangeAsync(long id, bool video, RemoteMediaInfo expected, long offset, int count, CancellationToken token = default)
         {
             Interlocked.Increment(ref Requests); Entered.TrySetResult();
-            try { if (Block) await Task.Delay(Timeout.Infinite, token); }
+            try { if (Block || BlockLargeReads && count > 64 * 1024) await Task.Delay(Timeout.Infinite, token); }
             catch (OperationCanceledException) { Canceled.TrySetResult(); throw; }
             var bytes = new byte[count]; Array.Fill(bytes, (byte)(offset / MediaWire.BlockSize));
             Interlocked.Add(ref Bytes, count);

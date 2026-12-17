@@ -103,7 +103,9 @@ public sealed class VideoPlaybackProxy : IAsyncDisposable
             // Confirm real upstream bytes before treating the player as a network reader.
             if (count > 0)
             {
-                var initial = (int)Math.Min(count, MediaWire.BlockSize - offset % MediaWire.BlockSize);
+                // A full remote block can take longer than the player's startup
+                // timeout. Send a small range before reading the remaining blocks.
+                var initial = (int)Math.Min(count, 64 * 1024);
                 await _reader.CopyRangeAsync(response.Body, offset, initial, token.Token);
                 await response.Body.FlushAsync(token.Token);
                 Interlocked.Add(ref _bytesSent, initial);
