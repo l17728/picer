@@ -4,7 +4,7 @@
 
 主线修复为 `8b85f325ee90`。生产候选在原部署 `2ba2beace93e` 上单独应用同一修复，源码提交为 `800a6b68e277`。隔离源码以警告视为错误构建，48 项分类回归通过。
 
-Linux x64 自包含 Release 构建位于 `G:\picer\artifacts\classification-429-deploy-20261217\20261217T014529786Z\publish\Picer.IndexService`。SHA-256 为 `649810277c639ed9bddeec47d8511fb61c818640a9e8fa827016cfe32bb69920`。
+Linux x64 自包含 Release 构建位于 `G:\picer\artifacts\classification-429-deploy-20261217\20261217T020314289Z\publish\Picer.IndexService`。SHA-256 为 `649810277c639ed9bddeec47d8511fb61c818640a9e8fa827016cfe32bb69920`。
 
 ## 输出上限对照
 
@@ -13,3 +13,7 @@ Linux x64 自包含 Release 构建位于 `G:\picer\artifacts\classification-429-
 ## 部署记录
 
 首次尝试 `20261217T014529786Z` 已上传并校验部署包。生产数据库快照空间检查未通过，执行文件未替换。检查时可用 9,469,730,816 字节，快照门槛为 10,155,567,808 字节。原生产服务及健康检查定时器仍为 active，原分类作业继续落库。
+
+经授权，将服务器最旧的一份回滚备份加密归档到 `G:\PicerData\backups\production-index-20261217\picer-index.backup-20261216T094554002Z.tar.gz.aes256gcm`。归档通过解密读取、tar 目录校验和源端流 SHA-256 对照。校验后移除服务器旧副本，保留另外两份回滚备份。
+
+部署 `20261217T020314289Z` 成功。停写快照覆盖五个数据库，回滚目录为 `/opt/picer-index.backup-20261217T020314289Z`。部署脚本确认健康和版本，生产二进制哈希与正式构建相符。北京时间 10:07 复查时原分类作业仍为 running，已成功落库 7,621 项，另有 4 项处理中。此次未主动制造线上 429。
