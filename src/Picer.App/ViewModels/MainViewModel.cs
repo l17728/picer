@@ -1435,7 +1435,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             AppServices.QueueManualMetadataSync("照片标签提交");
         LoadTags();
         Semantic.LoadTags();
-        await ApplySearchAndFilterAsync();
+        Semantic.LoadAlbums();
+        await Task.WhenAll(ApplySearchAndFilterAsync(), LoadDirectoryTreeAsync());
         StatusText = $"已更新 {images.Length} 张照片的标签；标签可直接作为搜索关键字";
     }
 
