@@ -40,7 +40,6 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
     private VideoFaceItemViewModel[] _selectedVideoFaces = [];
     private long _videoFaceReviewRevision;
     private bool _writingVideoFaceReview;
-    private readonly Dictionary<long, List<VideoFaceReviewUndo>> _videoReviewHistory = [];
     private readonly Dictionary<long, string> _videoNamingUndo = [];
     private readonly Dispatcher _videoDispatcher = Dispatcher.CurrentDispatcher;
     private bool _watchingVideoNaming;
@@ -580,11 +579,8 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         _writingVideoFaceReview = true;
         try
         {
-            var receipt = await UiWork.RunDatabaseAsync("VideoPeople.SaveReview",
-                () => faceTimeline.ApplyReversibleReviewBatch(changes));
-            if (!_videoReviewHistory.TryGetValue(selected.Record.Id, out var history))
-                _videoReviewHistory.Add(selected.Record.Id, history = []);
-            history.Add(receipt);
+            await UiWork.RunDatabaseAsync("VideoPeople.SaveReview",
+                () => faceTimeline.ApplyReversibleReviewBatch(changes, selected.Record.Id));
             await UpdateAndPublishVideoFaceReviewAsync(selected.Record.Id, changes.Select(change => change.FaceId).Distinct().ToArray(), message);
         }
         catch (Exception exception)
@@ -603,25 +599,13 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             StatusText = "当前视频没有可撤销的人脸标注";
             return;
         }
-        if (!_videoReviewHistory.TryGetValue(videoId, out var history) || history.Count == 0)
-        {
-            await CancelQueuedVideoNamingAsync(videoId);
-            return;
-        }
-        var receipt = history[^1];
         _writingVideoFaceReview = true;
         try
         {
-            var restored = await UiWork.RunDatabaseAsync("VideoPeople.UndoReview", () => faceTimeline.UndoReviewBatch(receipt));
-            history.RemoveAt(history.Count - 1);
-            AdvanceVideoUndoHistory(history, receipt.Before, restored);
-            await UpdateAndPublishVideoFaceReviewAsync(videoId, receipt.Before.Select(face => face.FaceId).ToArray(),
-                "已撤销上一次视频人脸标注");
-        }
-        catch (InvalidOperationException exception) when (exception.Message == "video_face_review_undo_conflict")
-        {
-            history.RemoveAt(history.Count - 1);
-            StatusText = "视频人脸归属已变化，撤销需要复核";
+            var result = await UiWork.RunDatabaseAsync("VideoPeople.UndoReview", () => faceTimeline.UndoLatestSavedReview(videoId));
+            if (result is null) await CancelQueuedVideoNamingAsync(videoId);
+            else if (result.NeedsReview) StatusText = "视频人脸归属已变化，撤销需要复核";
+            else await UpdateAndPublishVideoFaceReviewAsync(videoId, result.FaceIds, "已撤销上一次视频人脸标注");
         }
         catch (Exception exception)
         {
@@ -674,24 +658,6 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         finally { _writingVideoFaceReview = false; }
     }
 
-    private static void AdvanceVideoUndoHistory(IReadOnlyList<VideoFaceReviewUndo> history,
-        VideoFaceReviewState[] before, VideoFaceReviewState[] restored)
-    {
-        // Rebase only an exact transition from the undo just committed.
-        var restoredByFace = restored.ToDictionary(face => face.FaceId);
-        var transitions = before.Where(face => (restoredByFace[face.FaceId] with { UpdatedUtc = face.UpdatedUtc }) == face)
-            .ToDictionary(face => face.FaceId);
-        for (var index = history.Count - 1; index >= 0 && transitions.Count > 0; index--)
-        {
-            var previous = history[index].After;
-            for (var faceIndex = 0; faceIndex < previous.Length; faceIndex++)
-            {
-                var expected = previous[faceIndex];
-                if (transitions.Remove(expected.FaceId, out var original) && original == expected)
-                    previous[faceIndex] = restoredByFace[expected.FaceId];
-            }
-        }
-    }
 
     private async Task UpdateAndPublishVideoFaceReviewAsync(long videoId, long[] faceIds, string message)
     {
@@ -802,7 +768,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
                 var operationId = await sync.QueueFaceClassificationAsync(repository.Database,
                     new(ids, "create_video_person", NewPersonName: name));
                 _videoNamingUndo[selected.Record.Id] = operationId;
-                _videoReviewHistory.Remove(selected.Record.Id);
+                await EndVideoReviewHistoryAsync(selected.Record.Id);
                 if (SelectedVideo?.Record.Id == selected.Record.Id)
                 {
                     foreach (var face in VideoFaces.Where(face => ids.Contains(face.Record.FaceId))) face.IsNamingPending = true;
@@ -813,7 +779,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             }
             var person = await UiWork.RunDatabaseAsync("VideoPeople.CreateAndAssign",
                 () => peopleService.CreateAndAssignVideoFaces(name, ids));
-            _videoReviewHistory.Remove(selected.Record.Id);
+            await EndVideoReviewHistoryAsync(selected.Record.Id);
             StatusText = $"已创建“{person.DisplayName}”并归入 {ids.Length} 张视频人脸";
             _services.QueueImmediateRemoteSync("视频人物标注写入");
             await RefreshVideoFaceReviewAsync(selected.Record.Id, ids, refreshPeople: true);
@@ -825,6 +791,16 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
             StatusText = "新建视频人物未能保存，请检查名称后重试";
         }
         finally { _writingVideoFaceReview = false; }
+    }
+
+    private async Task EndVideoReviewHistoryAsync(long videoId)
+    {
+        if (faceTimeline is null) return;
+        try { await UiWork.RunDatabaseAsync("VideoPeople.NamingHistoryBoundary", () => faceTimeline.EndSavedReviewHistory(videoId)); }
+        catch (Exception exception)
+        {
+            AppLogger.Warn($"Video face review history boundary deferred; errorType={exception.GetType().Name}");
+        }
     }
 
     private async Task PublishVideoNamingAsync(IndexSyncClient sync)

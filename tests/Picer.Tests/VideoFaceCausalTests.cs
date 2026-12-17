@@ -30,6 +30,21 @@ public sealed class VideoFaceCausalTests : IDisposable
         { BaseVersion=baseline };
 
     [Fact]
+    public void VideoReviewHistorySurvivesReopenAndAllowsConsecutiveUndo()
+    {
+        _timeline.ApplyReversibleReviewBatch([new(11, VideoFaceReviewAction.Confirm, 2)], videoId: 1);
+        _timeline.ApplyReversibleReviewBatch([new(11, VideoFaceReviewAction.Ignore)], videoId: 1);
+        using var reopened = _database.OpenIndependentConnection();
+        var timeline = _timeline.WithDatabase(reopened);
+        Assert.Null(timeline.UndoLatestSavedReview(2));
+        Assert.False(timeline.UndoLatestSavedReview(1)!.NeedsReview);
+        Assert.Equal(2L, Assert.Single(reopened.GetAllMirroredVideoFaces()).AssignedPersonId);
+        Assert.False(timeline.UndoLatestSavedReview(1)!.NeedsReview);
+        Assert.Null(Assert.Single(reopened.GetAllMirroredVideoFaces()).AssignedPersonId);
+        Assert.Null(timeline.UndoLatestSavedReview(1));
+    }
+
+    [Fact]
     public void VideoReviewUndoRestoresOriginalSuggestionAndRejectsStaleReceipts()
     {
         var initial = Assert.Single(_database.GetAllMirroredVideoFaces());

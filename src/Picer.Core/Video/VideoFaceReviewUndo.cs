@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Picer.Core.Data;
 
 namespace Picer.Core.Video;
 
@@ -7,18 +8,21 @@ public sealed record VideoFaceReviewState(long FaceId, string ModelVersion, long
     long? SuggestedPersonId, double? Confidence, string UpdatedUtc, string RejectedPeople);
 
 public sealed record VideoFaceReviewUndo(VideoFaceReviewState[] Before, VideoFaceReviewState[] After);
+public sealed record VideoReviewHistoryResult(bool NeedsReview, long[] FaceIds);
 
 public sealed partial class VideoFaceTimelineService
 {
-    public VideoFaceReviewUndo ApplyReversibleReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes)
+    public VideoFaceReviewUndo ApplyReversibleReviewBatch(IReadOnlyList<VideoFaceReviewChange> changes, long? videoId = null)
     {
         using var transaction = database.BeginTransaction();
         var ids = changes.Select(change => change.FaceId).Distinct().ToArray();
         var before = ReadReviewStates(database, ids, transaction);
         ApplyReviewBatch(changes, transaction);
         var after = ReadReviewStates(database, ids, transaction);
+        var receipt = new VideoFaceReviewUndo(before, after);
+        if (videoId is long referenceId) SaveReviewHistory(referenceId, receipt, transaction);
         transaction.Commit();
-        return new(before, after);
+        return receipt;
     }
 
     public VideoFaceReviewState[] UndoReviewBatch(VideoFaceReviewUndo receipt)
@@ -30,19 +34,108 @@ public sealed partial class VideoFaceTimelineService
         return restored;
     }
 
+    public VideoReviewHistoryResult? UndoLatestSavedReview(long videoId)
+    {
+        using var transaction = database.BeginTransaction();
+        var history = new List<(string Id, VideoFaceReviewUndo Receipt)>();
+        using (var read = HistoryCommand("""
+            SELECT operation_id,payload FROM face_classification_outbox
+            WHERE epoch=$epoch AND route=$route AND state='saved' ORDER BY seq DESC
+            """, videoId, transaction))
+        using (var reader = read.ExecuteReader())
+            while (reader.Read())
+                history.Add((reader.GetString(0), JsonSerializer.Deserialize<VideoFaceReviewUndo>(reader.GetString(1))!));
+        if (history.Count == 0) return null;
+        var latest = history[0];
+        var ids = latest.Receipt.Before.Select(face => face.FaceId).ToArray();
+        try { UndoReviewBatch(database, latest.Receipt, transaction); }
+        catch (InvalidOperationException exception) when (exception.Message == "video_face_review_undo_conflict")
+        {
+            ConsumeReviewHistory(latest.Id, transaction);
+            transaction.Commit();
+            return new(true, ids);
+        }
+
+        var restored = ReadReviewStates(database, ids, transaction).ToDictionary(face => face.FaceId);
+        var transitions = latest.Receipt.Before.Where(face => (restored[face.FaceId] with { UpdatedUtc = face.UpdatedUtc }) == face)
+            .ToDictionary(face => face.FaceId);
+        foreach (var previous in history.Skip(1))
+        {
+            if (transitions.Count == 0) break;
+            var changed = false;
+            for (var i = 0; i < previous.Receipt.After.Length; i++)
+            {
+                var expected = previous.Receipt.After[i];
+                if (!transitions.Remove(expected.FaceId, out var before) || before != expected) continue;
+                previous.Receipt.After[i] = restored[expected.FaceId];
+                changed = true;
+            }
+            if (!changed) continue;
+            using var update = database.Command("UPDATE face_classification_outbox SET payload=$payload WHERE operation_id=$id");
+            update.Transaction = transaction;
+            update.Parameters.AddWithValue("$id", previous.Id);
+            update.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(previous.Receipt));
+            update.ExecuteNonQuery();
+        }
+        ConsumeReviewHistory(latest.Id, transaction);
+        transaction.Commit();
+        return new(false, ids);
+    }
+
+    public void EndSavedReviewHistory(long videoId)
+    {
+        using var transaction = database.BeginTransaction();
+        using var clear = HistoryCommand("""
+            UPDATE face_classification_outbox SET state='canceled'
+            WHERE epoch=$epoch AND route=$route AND state='saved'
+            """, videoId, transaction);
+        clear.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    private void SaveReviewHistory(long videoId, VideoFaceReviewUndo receipt, SqliteTransaction transaction)
+    {
+        using var save = HistoryCommand("""
+            INSERT INTO face_classification_outbox(operation_id,epoch,route,payload,state)
+            VALUES($id,$epoch,$route,$payload,'saved')
+            """, videoId, transaction);
+        save.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
+        save.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(receipt));
+        save.ExecuteNonQuery();
+    }
+
+    private SqliteCommand HistoryCommand(string sql, long videoId, SqliteTransaction transaction)
+    {
+        using var checkpoint = database.Command("SELECT epoch FROM mirror_checkpoint WHERE id=1");
+        checkpoint.Transaction = transaction;
+        var command = database.Command(sql);
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$epoch", checkpoint.ExecuteScalar() as string ?? "");
+        command.Parameters.AddWithValue("$route", FormattableString.Invariant($"video-review-history:{videoId}"));
+        return command;
+    }
+
+    private void ConsumeReviewHistory(string id, SqliteTransaction transaction)
+    {
+        using var command = database.Command("UPDATE face_classification_outbox SET state='canceled' WHERE operation_id=$id");
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$id", id);
+        command.ExecuteNonQuery();
+    }
+
     public static void UndoReviewBatch(Picer.Core.Data.PicerDatabase database, VideoFaceReviewUndo receipt, SqliteTransaction transaction)
     {
+        if (receipt.After.Any(after => ReadReviewState(database, after.FaceId, transaction) != after))
+            throw new InvalidOperationException("video_face_review_undo_conflict");
         for (var index = 0; index < receipt.Before.Length; index++)
         {
             var before = receipt.Before[index];
             var after = receipt.After[index];
-            if (ReadReviewState(database, before.FaceId, transaction) != after)
-                throw new InvalidOperationException("video_face_review_undo_conflict");
             RestoreReviewState(database, before, after, transaction);
         }
     }
 
-    public static VideoFaceReviewState[] ReadReviewStates(Picer.Core.Data.PicerDatabase database,
+    public static VideoFaceReviewState[] ReadReviewStates(PicerDatabase database,
         IEnumerable<long> faceIds, SqliteTransaction transaction)
         => faceIds.Select(id => ReadReviewState(database, id, transaction)).ToArray();
 
