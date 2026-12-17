@@ -310,6 +310,17 @@ public sealed partial class PicerDatabase
         }
     }
 
+    public void UpsertAccountMirrorAlbums(IEnumerable<Album> albums)
+    {
+        using var transaction = BeginTransaction();
+        foreach (var album in albums)
+        {
+            ClearLegacyDerivedAlbumConflict(album, transaction);
+            UpsertMirroredAlbum(album, transaction);
+        }
+        transaction.Commit();
+    }
+
     private void ClearLegacyDerivedAlbumConflict(Album album, SqliteTransaction transaction)
     {
         // Older clients backfilled automatic albums in the account mirror, including

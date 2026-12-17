@@ -490,7 +490,8 @@ public static partial class AppServices
             var albums = await mirrorGateway.ListAlbumsAsync(cancellationToken).ConfigureAwait(false);
             await UiWork.RunDatabaseAsync("RemoteMirror.Albums", () =>
             {
-                foreach (var album in albums) Db.UpsertMirroredAlbum(album);
+                if (SyncClient is { UsesAccountSpace: true }) Db.UpsertAccountMirrorAlbums(albums);
+                else foreach (var album in albums) Db.UpsertMirroredAlbum(album);
                 Db.ReconcileMirroredCatalog("album", albums.Select(item => item.Id), ServiceMode && incremental.Supported, SyncClient?.AcknowledgedMetadataOperations);
             }, cancellationToken).ConfigureAwait(false);
         }
