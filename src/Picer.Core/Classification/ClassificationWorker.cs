@@ -23,6 +23,7 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
             context = repository.Contexts(config, lease.ImageId).SingleOrDefault();
             taxonomy = repository.Taxonomy();
         }
+        var phase = "verify_input";
         try
         {
             if (context is null || ClassificationInputFingerprint.Compute(context.Input) != lease.Fingerprint)
@@ -33,7 +34,9 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
             }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            phase = "model";
             var result = await RunAuthorized(lease.Actor, token => model.ClassifyAsync(context with { Actor = lease.Actor, RetryIncompleteOutput = lease.RetryIncompleteOutput, ReviewEmpty = lease.ReviewEmpty, JobCallNumber = lease.JobCallNumber }, taxonomy, config, token), timeout.Token).ConfigureAwait(false);
+            phase = "publish";
             Commit(lease.Actor, () => { using var db = openDatabase(); new ClassificationRepository(db).Publish(lease, result); });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -51,7 +54,8 @@ public sealed class ClassificationWorker(Func<PicerDatabase> openDatabase, IClas
                 : exception is System.Text.Json.JsonException ? "classification_json_invalid"
                 : exception is InvalidDataException && exception.Message.StartsWith("classification_", StringComparison.Ordinal)
                 ? exception.Message : retry ? "classification_transport_failed" : "classification_failed";
-            Picer.Core.Logging.AppLogger.Warn($"Classification item failed; image={lease.ImageId}; job={lease.JobId}; code={code}; type={exception.GetType().Name}; elapsedMs={started.ElapsedMilliseconds}");
+            var storageCode = exception is Microsoft.Data.Sqlite.SqliteException sqlite ? sqlite.SqliteExtendedErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-";
+            Picer.Core.Logging.AppLogger.Warn($"Classification item failed; image={lease.ImageId}; job={lease.JobId}; code={code}; type={exception.GetType().Name}; elapsedMs={started.ElapsedMilliseconds}; phase={phase}; sqliteCode={storageCode}");
             using var db = openDatabase();
             new ClassificationRepository(db).Fail(lease, code, retry);
         }

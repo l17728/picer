@@ -488,6 +488,23 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void UnsupportedProposalDimensionIsARecoverableOutputError()
+    {
+        Add("photo.jpg");
+        var job = Start();
+        var lease = Assert.IsType<ClassificationLease>(_repo.Claim());
+        var draft = new ClassificationProposalDraft("Outdoor tea setting", "unsupported", "Tea served outdoors",
+            "A cup alone is insufficient", ["nav.activity"], ["image:current"]);
+
+        var failure = Assert.Throws<InvalidDataException>(() => _repo.Publish(lease, Result(lease) with { Proposals = [draft] }));
+
+        Assert.Equal("classification_proposal_invalid", failure.Message);
+        Assert.True(ClassificationWorker.IsRetryableFailure(failure));
+        Assert.Empty(_repo.Proposals());
+        Assert.Equal(0, _repo.Job(job.Id).Succeeded);
+    }
+
+    [Fact]
     public void IncompleteModelOutputNeverAdvancesSuccess()
     {
         Add("photo.jpg"); Start(); var lease = _repo.Claim()!;

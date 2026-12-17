@@ -30,12 +30,12 @@ public static class ClassificationOutputValidator
         }
         foreach (var draft in result.Proposals)
         {
-            if (string.IsNullOrWhiteSpace(draft.Name) || draft.Name.Length > 80 || string.IsNullOrWhiteSpace(draft.Definition)
+            if (draft is null || !ClassificationTaxonomy.IsSupportedDimension(draft.Dimension)
+                || string.IsNullOrWhiteSpace(draft.Name) || draft.Name.Length > 80 || string.IsNullOrWhiteSpace(draft.Definition)
                 || draft.Definition.Length > 1500 || string.IsNullOrWhiteSpace(draft.Exclusions) || draft.Exclusions.Length > 1000
                 || draft.ParentIds is null || draft.ParentIds.Count is < 1 or > 3 || draft.ParentIds.Any(id => !taxonomy.Labels.Any(l => l.Id == id && l.Active))
                 || draft.EvidenceIds is null || !draft.EvidenceIds.Contains("image:current") || draft.EvidenceIds.Any(id => !context.Evidence.ContainsKey(id)))
                 throw new InvalidDataException("classification_proposal_invalid");
-            _ = new ClassificationTaxonomy([new("dynamic.validation", draft.Dimension, draft.Name, draft.Definition, draft.Exclusions, [])], []);
         }
     }
 }

@@ -15,6 +15,7 @@ public sealed class ClassificationTaxonomy
     public const int MaximumDepth = 16;
     private static readonly HashSet<string> SupportedDimensions = new(StringComparer.Ordinal)
         { "subject", "nature", "place", "architecture", "activity", "event", "object", "environment", "document" };
+    internal static bool IsSupportedDimension(string dimension) => SupportedDimensions.Contains(dimension);
     private readonly IReadOnlyDictionary<string, ClassificationLabel> _labels;
     private readonly Dictionary<string, string[]> _children;
     public IReadOnlyDictionary<string, ClassificationLabel> Labels => _labels;
@@ -28,7 +29,7 @@ public sealed class ClassificationTaxonomy
         foreach (var label in labels)
         {
             ArgumentNullException.ThrowIfNull(label);
-            if (!ValidId(label.Id) || !SupportedDimensions.Contains(label.Dimension) || string.IsNullOrWhiteSpace(label.Name)
+            if (!ValidId(label.Id) || !IsSupportedDimension(label.Dimension) || string.IsNullOrWhiteSpace(label.Name)
                 || string.IsNullOrWhiteSpace(label.Definition) || label.Aliases is null
                 || label.Assignable && string.IsNullOrWhiteSpace(label.Exclusions)
                 || label.Aliases.Any(string.IsNullOrWhiteSpace))
