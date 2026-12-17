@@ -6,3 +6,4 @@
 - 正式 GUI 构建 `G:/picer/artifacts/video-naming-undo-acceptance-20261217/gui/Picer.App.exe`。生产窗口已验证 Relay 双击照片后预览解码，以及从预览发起读取原图。该轮核心回归 39 项、桌面回归 24 项通过。
 - 播放超时处理提交为 `872d7b6`。视频元数据及分块在传输超时后重试一次。外部取消保持原有语义。界面使用中文超时提示，日志记录元数据、流式播放、下载或启动播放器阶段及异常类型。
 - 播放修复后的正式 GUI 构建为 `G:/picer/artifacts/relay-playback-20261217/gui/Picer.App.exe`，已更新开始菜单并打开。Release 构建零警告、零错误。应用 DLL 的 SHA-256 为 `7EE033CFBFDD5C45B3690CC21DF461BF27D528D6E8979CEDF48239A7055F93EC`。
+- 媒体流回归 34 项通过，覆盖分块首次超时后重试，以及播放会话取消后停止读取。
