@@ -39,3 +39,9 @@ Windows x64 Release 正式构建路径为 `G:/picer/artifacts/video-face-async-2
 15 项核心测试和 16 项桌面回归通过。连续撤销用例从已确认归属开始，经待分类和不分类后撤销两次，并在原卡片上恢复已确认人物。回执只在快照吻合时接续上一笔撤销。
 
 正式 GUI 来自隔离构建提交 `393052e`，路径为 `G:/picer/artifacts/video-multiple-undo-20261217/gui/Picer.App.exe`，应用 DLL SHA-256 为 `81C8F59D0E9CFAA01E37B20BC1EB1448B0E14940D29CE720CF654551723DAE54`。主窗口与开始菜单已核对，继续使用现有 IndexService。
+
+## 取消尚未发送的视频人物新建（2026-12-17）
+
+16 项核心测试和 16 项视频页桌面回归通过。核心测试覆盖仅存在于本机日志、已导入队列、已尝试发送三个阶段，并核对操作编号、索引版本和照片队列隔离。
+
+正式 GUI 来自隔离构建提交 `65646cd`，路径为 `G:/picer/artifacts/video-naming-cancel-20261217/gui/Picer.App.exe`，应用 DLL SHA-256 为 `77B527E5140E162DB6FB718A27609848BD301CD80870694D03B2A5CE61D0663B`。主窗口与开始菜单已核对，继续使用现有 IndexService。
