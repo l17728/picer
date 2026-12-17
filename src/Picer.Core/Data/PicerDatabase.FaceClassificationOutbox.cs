@@ -238,6 +238,27 @@ public sealed partial class PicerDatabase
         return command.ExecuteNonQuery() == 1;
     }
 
+    public (string OperationId, string? UndoToken, long[] FaceIds)? GetLatestVideoNaming(string epoch, long videoId)
+    {
+        using var command = Command("""
+            SELECT original.operation_id, original.undo_token, original.payload FROM face_classification_outbox original
+            WHERE original.epoch=$epoch AND original.route='confirm-new-video' AND original.state IN ('pending','received','saved')
+              AND EXISTS(SELECT 1 FROM json_each(original.payload,'$.faceIds') face
+                  JOIN video_effective_faces owned ON owned.id=face.value WHERE owned.reference_id=$video)
+              AND NOT EXISTS(SELECT 1 FROM face_classification_outbox undo
+                  WHERE undo.epoch=original.epoch AND undo.route='undo-new-video' AND undo.state<>'canceled'
+                    AND json_extract(undo.payload,'$.token')=original.undo_token)
+            ORDER BY original.seq DESC LIMIT 1
+            """);
+        command.Parameters.AddWithValue("$epoch", epoch);
+        command.Parameters.AddWithValue("$video", videoId);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+        using var payload = JsonDocument.Parse(reader.GetString(2));
+        return (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+            payload.RootElement.GetProperty("faceIds").EnumerateArray().Select(id => id.GetInt64()).ToArray());
+    }
+
     public (int Pending, int Review) GetFaceClassificationQueueCounts()
         => GetManualOperationQueueCounts(catalog: false);
 

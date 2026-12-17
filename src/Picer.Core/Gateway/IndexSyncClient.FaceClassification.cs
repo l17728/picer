@@ -10,6 +10,7 @@ public sealed class VideoNamingSettlement(long[] faceIds, bool needsReview) : Ev
 {
     public IReadOnlyList<long> FaceIds { get; } = faceIds;
     public bool NeedsReview { get; } = needsReview;
+    public bool IsUndo { get; init; }
 }
 
 public sealed class PhotoClassificationSettlement(string operationId, bool needsReview, int changed) : EventArgs
@@ -42,6 +43,10 @@ public sealed partial class IndexSyncClient
 
     public async Task UndoFaceClassificationAsync(PicerDatabase database, string token, CancellationToken cancellationToken = default) =>
         await EnqueueFaceClassificationAsync(database, "undo-classification", new FaceClassificationUndoRequest(token), cancellationToken)
+            .ConfigureAwait(false);
+
+    public async Task UndoVideoNamingAsync(PicerDatabase database, string token, long[] faceIds, CancellationToken cancellationToken = default) =>
+        await EnqueueFaceClassificationAsync(database, "undo-new-video", new VideoNamingUndoRequest(token, faceIds), cancellationToken)
             .ConfigureAwait(false);
 
     public Task<string> QueueFaceClassificationAsync(PicerDatabase database, FaceClassificationChange change,
@@ -158,11 +163,13 @@ public sealed partial class IndexSyncClient
 
     private void NotifyVideoNamingSettled(string route, string payload, bool needsReview)
     {
-        if (route != "confirm-new-video" || VideoNamingSettled is not { } listeners) return;
+        if (route is not ("confirm-new-video" or "undo-new-video") || VideoNamingSettled is not { } listeners) return;
         try
         {
-            if (JsonSerializer.Deserialize<FaceClassificationChange>(payload, Json) is { } change)
-                listeners(this, new(change.FaceIds, needsReview));
+            var ids = route == "confirm-new-video"
+                ? JsonSerializer.Deserialize<FaceClassificationChange>(payload, Json)?.FaceIds
+                : JsonSerializer.Deserialize<VideoNamingUndoRequest>(payload, Json)?.FaceIds;
+            if (ids is not null) listeners(this, new(ids, needsReview) { IsUndo = route == "undo-new-video" });
         }
         catch (Exception exception)
         {

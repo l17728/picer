@@ -197,6 +197,7 @@ public static class AccountServiceHost
                 or "/api/sync/v2/catalog-retirements/compact"
                 or "/api/sync/v2/media-reference"
                 or "/api/sync/v2/people/confirm-new" or "/api/sync/v2/people/confirm-new-video-durable"
+                or "/api/sync/v2/people/undo-new-video-durable"
                 or "/api/sync/v2/people/classify" or "/api/sync/v2/people/undo-classification"
                 or "/api/sync/v2/people/classify-durable" or "/api/sync/v2/people/undo-classification-durable"
                 or "/api/sync/v2/catalog/edit-durable"

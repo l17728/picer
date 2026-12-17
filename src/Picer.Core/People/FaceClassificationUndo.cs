@@ -12,6 +12,7 @@ public sealed record FaceClassificationState(long FaceId, string ModelVersion, s
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ConflictResolved = false);
 public sealed record FaceClassificationUndo(FaceClassificationState[] Before, FaceClassificationState[] After, int Changed);
 public sealed record FaceClassificationUndoRequest(string Token);
+public sealed record VideoNamingUndoRequest(string Token, long[] FaceIds);
 public sealed record FaceClassificationChangeResult(int Changed, string? UndoToken, IReadOnlyList<MetadataEdit> Edits)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

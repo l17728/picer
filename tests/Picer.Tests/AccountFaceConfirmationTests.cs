@@ -258,13 +258,28 @@ public sealed class AccountFaceConfirmationTests
             namedVideo.EnsureSuccessStatusCode();
             var videoResult = await namedVideo.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
             Assert.NotNull(videoResult?.Person);
+            Assert.NotNull(videoResult.UndoToken);
             Assert.Contains(videoResult.Edits, edit => edit.Kind == "video-face-state");
             using var videoReplay = await PostClassificationAsync(editor, videoNamingRoute, videoNaming, videoNamingId);
             videoReplay.EnsureSuccessStatusCode();
             var replayedVideo = await videoReplay.Content.ReadFromJsonAsync<FaceClassificationChangeResult>(cancellationToken: token);
             Assert.Equal(videoResult.Person.Id, replayedVideo?.Person?.Id);
+            Assert.Equal(videoResult.UndoToken, replayedVideo?.UndoToken);
             using (var database = new PicerDatabase(databasePath))
                 Assert.Equal(videoResult.Person.Id, Assert.Single(database.GetAllMirroredVideoFaces()).AssignedPersonId);
+            var undoVideoRequest = new VideoNamingUndoRequest(videoResult.UndoToken, [11]);
+            var undoVideoId = Guid.NewGuid().ToString("N");
+            using var deniedUndoVideo = await PostClassificationAsync(anotherEditor, "undo-new-video-durable", undoVideoRequest, undoVideoId);
+            Assert.Equal(HttpStatusCode.Conflict, deniedUndoVideo.StatusCode);
+            using var undoVideo = await PostClassificationAsync(editor, "undo-new-video-durable", undoVideoRequest, undoVideoId);
+            undoVideo.EnsureSuccessStatusCode();
+            using var repeatUndoVideo = await PostClassificationAsync(editor, "undo-new-video-durable", undoVideoRequest, undoVideoId);
+            repeatUndoVideo.EnsureSuccessStatusCode();
+            using (var database = new PicerDatabase(databasePath))
+            {
+                Assert.Null(Assert.Single(database.GetAllMirroredVideoFaces()).AssignedPersonId);
+                Assert.NotNull(new PeopleService(database).Get(videoResult.Person.Id));
+            }
         }
         finally
         {

@@ -7,6 +7,7 @@ using Picer.Core.Identity;
 using Picer.Core.People;
 using Picer.Core.Gateway;
 using Picer.Core.Search;
+using Picer.Core.Video;
 using System.Globalization;
 
 namespace Picer.IndexService.Identity;
@@ -26,7 +27,8 @@ public sealed partial class SpaceSyncApi
         if (epoch is null || context.Request.Headers["X-Picer-Mirror-Epoch"].ToString() != epoch)
             return Results.Conflict(new { error = "remote_baseline_required" });
         var protector = context.RequestServices.GetRequiredService<IDataProtectionProvider>()
-            .CreateProtector("Picer.FaceClassificationUndo", device.SpaceId, device.DeviceId, epoch)
+            .CreateProtector(path is "/api/sync/v2/people/confirm-new-video-durable" or "/api/sync/v2/people/undo-new-video-durable"
+                ? "Picer.VideoNamingUndo" : "Picer.FaceClassificationUndo", device.SpaceId, device.DeviceId, epoch)
             .ToTimeLimitedDataProtector();
         try
         {
@@ -58,11 +60,30 @@ public sealed partial class SpaceSyncApi
                 var change = DeviceAuthorization.ReadDocument<FaceClassificationChange>(payload, 256 * 1024);
                 if (change.Action != "create_video_person")
                     return Results.BadRequest(new { error = "video_face_naming_invalid" });
+                if (change.FaceIds is not { Length: > 0 and <= 5000 } || change.FaceIds.Any(id => id <= 0))
+                    return Results.BadRequest(new { error = "video_face_naming_invalid" });
+                var namingFaceIds = change.FaceIds.Distinct().ToArray();
+                var before = VideoFaceTimelineService.ReadReviewStates(database, namingFaceIds, transaction);
                 var namingOperation = DeviceAuthorization.Digest($"durable-video-person:{epoch}:{device.DeviceId}:{operationId}")[..32];
                 var naming = database.ConfirmNewPerson(new(change.NewPersonName ?? "", change.FaceIds), epoch,
                     transaction, namingOperation, video: true);
-                return Complete(new FaceClassificationChangeResult(change.FaceIds.Distinct().Count(), null, naming.Edits)
+                var after = VideoFaceTimelineService.ReadReviewStates(database, namingFaceIds, transaction);
+                var undo = protector.Protect(JsonSerializer.Serialize(new VideoFaceReviewUndo(before, after), DeviceAuthorization.Json),
+                    TimeSpan.FromHours(8));
+                return Complete(new FaceClassificationChangeResult(namingFaceIds.Length, undo, naming.Edits)
                     { Person = naming.Person });
+            }
+            if (path == "/api/sync/v2/people/undo-new-video-durable")
+            {
+                var request = DeviceAuthorization.ReadDocument<FaceClassificationUndoRequest>(payload, 8 * 1024 * 1024);
+                var videoUndo = JsonSerializer.Deserialize<VideoFaceReviewUndo>(protector.Unprotect(request.Token), DeviceAuthorization.Json)
+                    ?? throw new InvalidOperationException("video_naming_undo_invalid");
+                VideoFaceTimelineService.UndoReviewBatch(database, videoUndo, transaction);
+                var undoFaceIds = videoUndo.Before.Select(face => face.FaceId).ToHashSet();
+                var undoEdits = database.GetPendingMetadataEdits(transaction).Where(edit => undoFaceIds.Contains(edit.EntityId)
+                    && edit.Kind is "video-face-state" or "video-face-rejection").ToArray();
+                return Complete(new FaceClassificationChangeResult(undoFaceIds.Count, null,
+                    database.AcceptMetadataEditsInTransaction(undoEdits, transaction)));
             }
 
             var people = new PeopleService(database);

@@ -14,9 +14,9 @@ public sealed partial class VideoFaceTimelineService
     {
         using var transaction = database.BeginTransaction();
         var ids = changes.Select(change => change.FaceId).Distinct().ToArray();
-        var before = ids.Select(id => ReadReviewState(id, transaction)).ToArray();
+        var before = ReadReviewStates(database, ids, transaction);
         ApplyReviewBatch(changes, transaction);
-        var after = ids.Select(id => ReadReviewState(id, transaction)).ToArray();
+        var after = ReadReviewStates(database, ids, transaction);
         transaction.Commit();
         return new(before, after);
     }
@@ -24,20 +24,29 @@ public sealed partial class VideoFaceTimelineService
     public VideoFaceReviewState[] UndoReviewBatch(VideoFaceReviewUndo receipt)
     {
         using var transaction = database.BeginTransaction();
-        for (var index = 0; index < receipt.Before.Length; index++)
-        {
-            var before = receipt.Before[index];
-            var after = receipt.After[index];
-            if (ReadReviewState(before.FaceId, transaction) != after)
-                throw new InvalidOperationException("video_face_review_undo_conflict");
-            RestoreReviewState(before, after, transaction);
-        }
-        var restored = receipt.Before.Select(face => ReadReviewState(face.FaceId, transaction)).ToArray();
+        UndoReviewBatch(database, receipt, transaction);
+        var restored = ReadReviewStates(database, receipt.Before.Select(face => face.FaceId), transaction);
         transaction.Commit();
         return restored;
     }
 
-    private VideoFaceReviewState ReadReviewState(long faceId, SqliteTransaction transaction)
+    public static void UndoReviewBatch(Picer.Core.Data.PicerDatabase database, VideoFaceReviewUndo receipt, SqliteTransaction transaction)
+    {
+        for (var index = 0; index < receipt.Before.Length; index++)
+        {
+            var before = receipt.Before[index];
+            var after = receipt.After[index];
+            if (ReadReviewState(database, before.FaceId, transaction) != after)
+                throw new InvalidOperationException("video_face_review_undo_conflict");
+            RestoreReviewState(database, before, after, transaction);
+        }
+    }
+
+    public static VideoFaceReviewState[] ReadReviewStates(Picer.Core.Data.PicerDatabase database,
+        IEnumerable<long> faceIds, SqliteTransaction transaction)
+        => faceIds.Select(id => ReadReviewState(database, id, transaction)).ToArray();
+
+    private static VideoFaceReviewState ReadReviewState(Picer.Core.Data.PicerDatabase database, long faceId, SqliteTransaction transaction)
     {
         using var command = database.Command("""
             SELECT face.model_version, face.assigned_person_id, face.assignment_state, face.suggested_person_id,
@@ -56,7 +65,7 @@ public sealed partial class VideoFaceTimelineService
             reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetString(5), reader.GetString(6));
     }
 
-    private void RestoreReviewState(VideoFaceReviewState before, VideoFaceReviewState after, SqliteTransaction transaction)
+    private static void RestoreReviewState(Picer.Core.Data.PicerDatabase database, VideoFaceReviewState before, VideoFaceReviewState after, SqliteTransaction transaction)
     {
         using var update = database.Command("""
             UPDATE video_detected_faces
@@ -77,11 +86,11 @@ public sealed partial class VideoFaceTimelineService
 
         var previous = JsonSerializer.Deserialize<long[]>(before.RejectedPeople)!;
         var current = JsonSerializer.Deserialize<long[]>(after.RejectedPeople)!;
-        foreach (var person in previous.Except(current)) RestoreRejection(before.FaceId, person, true, transaction);
-        foreach (var person in current.Except(previous)) RestoreRejection(before.FaceId, person, false, transaction);
+        foreach (var person in previous.Except(current)) RestoreRejection(database, before.FaceId, person, true, transaction);
+        foreach (var person in current.Except(previous)) RestoreRejection(database, before.FaceId, person, false, transaction);
     }
 
-    private void RestoreRejection(long faceId, long personId, bool rejected, SqliteTransaction transaction)
+    private static void RestoreRejection(Picer.Core.Data.PicerDatabase database, long faceId, long personId, bool rejected, SqliteTransaction transaction)
     {
         using var command = database.Command(rejected
             ? "INSERT INTO video_face_person_rejections(video_face_id,person_id,created_utc) VALUES($face,$person,$utc)"

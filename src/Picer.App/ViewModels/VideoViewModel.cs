@@ -633,7 +633,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     private async Task CancelQueuedVideoNamingAsync(long videoId)
     {
-        if (!_videoNamingUndo.TryGetValue(videoId, out var operationId))
+        if (_services.SyncClient is not { UsesAccountSpace: true } sync)
         {
             StatusText = "当前视频没有可撤销的人脸标注";
             return;
@@ -641,22 +641,35 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         _writingVideoFaceReview = true;
         try
         {
-            var canceled = await Task.Run(() =>
+            _videoNamingUndo.TryGetValue(videoId, out var operationId);
+            var outcome = await Task.Run(() =>
             {
                 using var connection = repository.Database.OpenIndependentConnection();
-                return connection.GetMirrorCheckpoint()?.Epoch is { } epoch &&
-                    connection.CancelUnsentVideoNaming(epoch, operationId);
+                var epoch = connection.GetMirrorCheckpoint()?.Epoch;
+                var operation = epoch is null ? null : connection.GetLatestVideoNaming(epoch, videoId);
+                var candidate = operationId ?? operation?.OperationId;
+                var canceled = epoch is not null && candidate is not null && connection.CancelUnsentVideoNaming(epoch, candidate);
+                return (Canceled: canceled, Operation: operation);
             });
-            if (canceled) _videoNamingUndo.Remove(videoId);
+            if (!outcome.Canceled && outcome.Operation is { UndoToken: { } token } sent)
+            {
+                StatusText = "正在提交视频归类撤销…";
+                await sync.UndoVideoNamingAsync(repository.Database, token, sent.FaceIds);
+                _videoNamingUndo.Remove(videoId);
+                return;
+            }
+            if (outcome.Canceled) _videoNamingUndo.Remove(videoId);
             if (SelectedVideo?.Record.Id != videoId) return;
             await RestoreQueuedVideoNamingAsync(videoId);
             if (SelectedVideo?.Record.Id == videoId)
-                StatusText = canceled ? "已取消尚未发送的视频人物新建" : "视频人物新建已进入提交或已处理，无法取消";
+                StatusText = outcome.Canceled ? "已取消尚未发送的视频人物新建"
+                    : outcome.Operation is not null ? "这条视频人物新建暂不可撤销" : "当前视频没有可撤销的人脸标注";
         }
         catch (Exception exception)
         {
-            StatusText = "视频人物新建未能取消，请重试";
+            StatusText = "视频人物归类撤销未获确认，请查看同步结果";
             AppLogger.Warn($"Video naming cancellation failed; errorType={exception.GetType().Name}");
+            AppServices.QueueRemoteMirrorReconciliation("video naming undo deferred");
         }
         finally { _writingVideoFaceReview = false; }
     }
@@ -841,7 +854,9 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
                 await RefreshVideoFaceReviewAsync(videoId, settlement.FaceIds.ToArray(), refreshPeople: !settlement.NeedsReview);
                 await RestoreQueuedVideoNamingAsync(videoId);
                 if (SelectedVideo?.Record.Id != videoId) return;
-                StatusText = settlement.NeedsReview ? "视频人物新建需要复核，请检查名称或刷新索引" : "视频人物已创建并归类";
+                StatusText = settlement.IsUndo
+                    ? settlement.NeedsReview ? "视频人脸归属已变化，撤销需要复核" : "已撤销视频人脸归类，保留人物条目"
+                    : settlement.NeedsReview ? "视频人物新建需要复核，请检查名称或刷新索引" : "视频人物已创建并归类";
                 if (!settlement.NeedsReview && _identityChanged is not null) await _identityChanged();
             }
             catch (Exception exception)
