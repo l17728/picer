@@ -27,3 +27,9 @@ Windows x64 Release 正式构建路径为 `G:/picer/artifacts/video-face-async-2
 27 项核心测试和 16 项视频页桌面回归通过。定向测试让服务端暂扣第一笔改标的回执，客户端在此期间保存第二笔。第二笔保留并最终写入服务端。
 
 正式 GUI 来自隔离构建提交 `177e468`，路径为 `G:/picer/artifacts/video-review-ack-20261217/gui/Picer.App.exe`，应用 DLL SHA-256 为 `D86DD9B955DEA035F6E3512F5C8207DB49BE4D5547C82545B7163772F027693E`。主窗口和开始菜单入口已核对，继续使用现有 IndexService。
+
+## 视频人物撤销（2026-12-17）
+
+15 项视频标注核心测试和 18 项照片人物与视频页桌面回归通过。测试覆盖同一张卡片原地恢复、拒绝记录撤回和过期快照冲突。生产图库未用于改标试验。
+
+正式 GUI 来自隔离构建提交 `f37434b`，路径为 `G:/picer/artifacts/video-face-undo-20261217/gui/Picer.App.exe`，应用 DLL SHA-256 为 `18558CDC70C156066119B8865BB687C7BD67B98244ACB0C2B464B6D1D3E8CEF3`。主窗口和开始菜单已切换，使用现有 IndexService 接口。
