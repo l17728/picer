@@ -619,6 +619,45 @@ public sealed class VisionAnalysisTests : IDisposable
         Assert.Equal(1, repository.GetFacePartitionCounts("model-2").Unassigned);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManualDecisionOnOneCopyKeepsItsOtherCopyOutOfReviewLists(bool ignored)
+    {
+        const string model = "duplicate-review-model";
+        var sha = new string('a', 64);
+        var images = Enumerable.Range(1, 4).Select(index => _database.UpsertImage(new ImageRecord
+        {
+            SourceId = _image.SourceId, Path = Path.Combine(_root, $"review-copy-{index}.jpg"),
+            FileSize = 10, Sha256 = sha, Width = 100, Height = 100,
+            ModifiedUtc = DateTime.UtcNow, IndexedUtc = DateTime.UtcNow, Status = ImageStatus.Active
+        })).ToArray();
+        byte[] vector = new byte[8];
+        for (var index = 0; index < images.Length; index++)
+            _database.UpsertMirroredFace(new(101 + index, images[index].Id, model, 0, 0, 0, .7, .7, .99,
+                null, vector, DateTime.UtcNow.ToString("O")));
+        var repository = new VisionAnalysisRepository(_database);
+        var service = new PeopleService(_database);
+        var person = service.Create("review-person");
+        Assert.Single(repository.GetUnassignedFaces(modelVersion: model));
+        Assert.True(service.SuggestFace(102, person.Id, .9));
+        repository.ReplaceCandidateClusters(model, [new CandidateClusterDraft([(103L, .9), (104L, .8)])]);
+
+        var decision = ignored ? new FaceClassificationChange([104], "ignore") : new([104], "move", person.Id);
+        var receipt = service.ApplyClassificationChange(decision);
+
+        Assert.Empty(repository.GetUnassignedFaces(modelVersion: model));
+        Assert.Empty(repository.GetSuggestedPersonGroups(model));
+        Assert.Empty(repository.GetCandidateClusters(model));
+        Assert.Equal(0, repository.GetFaceWorkQueueCounts(model).Total);
+        Assert.DoesNotContain(repository.GetEmbeddingsForMatching(model), face => face.FaceId is 101 or 102 or 103);
+        Assert.Equal(104, ignored ? Assert.Single(repository.GetIgnoredFaces(modelVersion: model)).FaceId
+            : Assert.Single(repository.GetConfirmedFaces(person.Id, modelVersion: model)).FaceId);
+
+        service.UndoClassificationChange(receipt);
+        Assert.NotEmpty(repository.GetUnassignedFaces(modelVersion: model));
+    }
+
     [Fact]
     public async Task NamedPersonViews_CollapseSameFileNameOrShaEvenWhenFaceDetectionsDiffer()
     {

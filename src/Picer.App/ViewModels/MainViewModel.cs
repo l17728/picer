@@ -609,7 +609,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 var browseTask = existingRequest ?? _services.Gateway.GetBrowseMetadataAsync();
                 People.UseStartupBrowseMetadata(browseTask);
                 var tagsTask = _services.Gateway.ListTagsAsync();
-                var peopleTask = _services.Gateway.ListPeopleAsync();
+                var peopleTask = _services.Gateway.ListPeopleLiveAsync();
                 await Task.WhenAll(browseTask, tagsTask, peopleTask);
                 var browse = await browseTask;
                 _remotePeople = await peopleTask;

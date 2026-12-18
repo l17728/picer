@@ -43,6 +43,8 @@ public interface IIndexGateway : IDisposable
         return new GatewayBrowseMetadata(albums, metadata.AlbumImages, metadata.Locations, [], faceModelVersions);
     }
     Task<IReadOnlyList<PersonSummary>> ListPeopleAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PersonSummary>> ListPeopleLiveAsync(CancellationToken cancellationToken = default)
+        => ListPeopleAsync(cancellationToken);
     Task<GatewayPeopleBrowseSnapshot> GetPeopleBrowseSnapshotAsync(string view, string? modelVersion = null,
         long? personId = null, int limit = 500, CancellationToken cancellationToken = default)
         => Task.FromException<GatewayPeopleBrowseSnapshot>(new NotSupportedException("people_browse_unavailable"));

@@ -401,7 +401,7 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
         SummaryText = details.Summary ?? "服务端尚未生成融合摘要";
         foreach (var cached in GetCachedRemoteFrames(details.Frames, details.Video.Id, _services.RemoteVideoCacheRoot ?? AppServices.RemoteDataRoot, _services.RemoteThumbnails, details.Video))
             Frames.Add(CreateVideoKeyframeItem(cached, details.Video));
-        var people = await _services.Gateway.ListPeopleAsync(cancellationToken);
+        var people = await _services.Gateway.ListPeopleLiveAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var frames = await MaterializeRemoteFramesAsync(_services, details.Frames, details.Video, cancellationToken,
             progress: new Progress<VideoKeyframe>(frame =>

@@ -8,6 +8,21 @@ namespace Picer.Core.Vision;
 
 public sealed class VisionAnalysisRepository(PicerDatabase database)
 {
+    // A durable decision can hide the same detection on another reference to the exact photo.
+    // Perceptual similarity is suitable for display grouping, but not for inheriting decisions.
+    private const string SameFaceSource = """
+        FROM images copy CROSS JOIN detected_faces duplicate ON duplicate.image_id=copy.id
+        WHERE copy.status='active' AND duplicate.is_archived=0 AND duplicate.model_version=f.model_version
+          AND duplicate.ordinal=f.ordinal AND duplicate.id<>f.id
+          AND copy.id IN (SELECT i.id UNION ALL
+              SELECT identical.id FROM images identical WHERE identical.sha256=i.sha256 AND i.sha256<>'')
+        """;
+
+    private const string ReviewedFaceCopy = "NOT EXISTS (SELECT 1 " + SameFaceSource + """
+          AND (EXISTS (SELECT 1 FROM face_person_assignments da WHERE da.face_id=duplicate.id AND da.state='confirmed')
+            OR EXISTS (SELECT 1 FROM face_review_states dr WHERE dr.face_id=duplicate.id AND dr.state='ignored')))
+        """;
+
     public PicerDatabase Database => database;
     public void UpsertTrainingJob(string jobId, string endpoint, string status, string stage, int progress, string? artifactId = null, string? error = null)
     {
@@ -426,25 +441,32 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
     public FacePartitionCounts GetFacePartitionCounts(string modelVersion)
     {
         if (string.IsNullOrWhiteSpace(modelVersion)) return new(0, 0, 0, 0, 0, 0);
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH faces AS (
-                SELECT DISTINCT f.image_id, f.ordinal
+                SELECT f.image_id, f.ordinal, MIN(f.id) AS id, $model AS model_version
                 FROM detected_faces f
                 JOIN images i ON i.id=f.image_id AND i.status='active'
                 WHERE f.is_archived=0 AND f.model_version=$model
+                GROUP BY f.image_id, f.ordinal
             )
             SELECT
                 EXISTS(SELECT 1 FROM detected_faces rf JOIN face_review_states rr ON rr.face_id=rf.id
-                       WHERE rf.image_id=faces.image_id AND rf.ordinal=faces.ordinal AND rr.state='ignored'),
+                       WHERE rf.image_id=f.image_id AND rf.ordinal=f.ordinal AND rr.state='ignored')
+                OR (NOT EXISTS(SELECT 1 FROM detected_faces nf JOIN face_person_assignments na ON na.face_id=nf.id
+                    WHERE nf.image_id=f.image_id AND nf.ordinal=f.ordinal AND na.state='confirmed')
+                    AND EXISTS(SELECT 1 {{SameFaceSource}}
+                        AND EXISTS(SELECT 1 FROM face_review_states dr WHERE dr.face_id=duplicate.id AND dr.state='ignored'))),
                 EXISTS(SELECT 1 FROM detected_faces nf JOIN face_person_assignments na ON na.face_id=nf.id
-                       WHERE nf.image_id=faces.image_id AND nf.ordinal=faces.ordinal AND na.state='confirmed'),
+                       WHERE nf.image_id=f.image_id AND nf.ordinal=f.ordinal AND na.state='confirmed')
+                OR EXISTS(SELECT 1 {{SameFaceSource}}
+                    AND EXISTS(SELECT 1 FROM face_person_assignments da WHERE da.face_id=duplicate.id AND da.state='confirmed')),
                 EXISTS(SELECT 1 FROM detected_faces sf JOIN face_person_assignments sa ON sa.face_id=sf.id
-                       WHERE sf.model_version=$model AND sf.image_id=faces.image_id AND sf.ordinal=faces.ordinal AND sa.state='suggested'),
+                       WHERE sf.model_version=$model AND sf.image_id=f.image_id AND sf.ordinal=f.ordinal AND sa.state='suggested'),
                 EXISTS(SELECT 1 FROM face_candidate_members cm
                        JOIN face_candidate_clusters cc ON cc.id=cm.cluster_id
                        JOIN detected_faces cf ON cf.id=cm.face_id
-                       WHERE cc.model_version=$model AND cf.image_id=faces.image_id AND cf.ordinal=faces.ordinal)
-            FROM faces
+                       WHERE cc.model_version=$model AND cf.image_id=f.image_id AND cf.ordinal=f.ordinal)
+            FROM faces f JOIN images i ON i.id=f.image_id
             """);
         command.Parameters.AddWithValue("$model", modelVersion);
         var ignored = 0; var named = 0; var suggested = 0; var candidate = 0; var unassigned = 0;
@@ -463,7 +485,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<UnassignedFaceRecord> GetUnassignedFaces(int limit = 500, string? modelVersion = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH ranked_faces AS (
                 SELECT f.*, ROW_NUMBER() OVER (
                     PARTITION BY f.model_version, COALESCE(NULLIF(i.sha256,''), printf('image:%d', i.id)), f.ordinal
@@ -476,6 +498,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                         f.id) AS duplicate_rank
                 FROM detected_faces f JOIN images i ON i.id=f.image_id AND i.status='active'
                 WHERE f.is_archived=0 AND ($model IS NULL OR f.model_version=$model)
+                  AND {{ReviewedFaceCopy}}
                   AND NOT EXISTS (
                       SELECT 1 FROM face_candidate_members cm
                       JOIN face_candidate_clusters cc ON cc.id=cm.cluster_id
@@ -527,7 +550,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public FaceWorkQueueCounts GetFaceWorkQueueCounts(string? modelVersion = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH ranked_faces AS (
                 SELECT f.*, i.sha256, i.ahash, i.width, i.height,
                        ROW_NUMBER() OVER (
@@ -542,6 +565,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                 LEFT JOIN face_person_assignments a ON a.face_id=f.id
                 LEFT JOIN face_review_states r ON r.face_id=f.id
                 WHERE f.is_archived=0 AND ($model IS NULL OR f.model_version=$model)
+                  AND {{ReviewedFaceCopy}}
             )
             SELECT assignment_state, sha256, ahash, width, height,
                    f.box_x, f.box_y, f.box_width, f.box_height, f.confidence
@@ -572,7 +596,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             else unassigned++;
         }
         var candidate = 0;
-        using (var candidates = database.Command("""
+        using (var candidates = database.Command($$"""
             SELECT i.sha256, i.ahash, i.width, i.height,
                    f.box_x, f.box_y, f.box_width, f.box_height, f.confidence
             FROM face_candidate_members cm
@@ -581,7 +605,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             JOIN images i ON i.id=f.image_id AND i.status='active'
             LEFT JOIN face_person_assignments a ON a.face_id=f.id
             LEFT JOIN face_review_states r ON r.face_id=f.id
-            WHERE a.face_id IS NULL AND r.face_id IS NULL
+            WHERE a.face_id IS NULL AND r.face_id IS NULL AND {{ReviewedFaceCopy}}
               AND ($model IS NULL OR cc.model_version=$model)
             """))
         {
@@ -609,6 +633,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                     PARTITION BY f.model_version, COALESCE(NULLIF(i.sha256,''), printf('image:%d', i.id)), f.ordinal
                     ORDER BY f.id) AS duplicate_rank
                 FROM detected_faces f JOIN images i ON i.id=f.image_id AND i.status='active'
+                JOIN face_person_assignments person ON person.face_id=f.id AND person.state='confirmed' AND person.person_id=$person
                 WHERE f.is_archived=0 AND ($model IS NULL OR f.model_version=$model)
             )
             SELECT f.id, f.image_id, i.path, i.thumb_path, f.ordinal,
@@ -643,7 +668,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<SuggestedPersonGroupRecord> GetSuggestedPersonGroups(string? modelVersion = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             SELECT p.id, p.display_name, f.id, f.image_id, i.path, i.thumb_path, f.ordinal,
                    f.box_x, f.box_y, f.box_width, f.box_height, f.confidence,
                    i.sha256, i.ahash, i.width, i.height, f.embedding
@@ -652,7 +677,8 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             JOIN detected_faces f ON f.id=a.face_id
             JOIN images i ON i.id=f.image_id AND i.status='active'
             LEFT JOIN face_review_states r ON r.face_id=f.id
-            WHERE a.state='suggested' AND r.face_id IS NULL
+            WHERE a.state='suggested' AND r.face_id IS NULL AND f.is_archived=0
+              AND {{ReviewedFaceCopy}}
               AND ($model IS NULL OR f.model_version=$model)
             ORDER BY p.display_name, f.created_utc DESC, f.id DESC
             """);
@@ -687,7 +713,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     private SuggestedPersonGroupRecord ReadAssignmentConflictGroup(string? modelVersion)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH decisions AS (
                 SELECT face_id,MAX(id) AS id FROM face_corrections
                 WHERE action IN ('model_conflict_resolved','model_conflict_reopened') GROUP BY face_id
@@ -706,6 +732,14 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             LEFT JOIN decisions d ON d.face_id=f.id LEFT JOIN face_corrections state ON state.id=d.id
             WHERE COALESCE(state.action,'')<>'model_conflict_resolved' AND manual.id<>suggested.id
               AND ($model IS NULL OR f.model_version=$model)
+              AND NOT EXISTS (SELECT 1 {{SameFaceSource}}
+                AND (SELECT action FROM face_corrections dc WHERE dc.face_id=duplicate.id
+                    AND dc.action IN ('model_conflict_resolved','model_conflict_reopened') ORDER BY dc.id DESC LIMIT 1)
+                    ='model_conflict_resolved'
+                AND (SELECT dc.id FROM face_corrections dc WHERE dc.face_id=duplicate.id
+                    AND dc.action='model_conflict_detected' ORDER BY dc.id DESC LIMIT 1) IN (
+                    SELECT dc.id FROM face_corrections dc WHERE dc.face_id=duplicate.id
+                    AND dc.old_person_id=c.old_person_id AND dc.new_person_id=c.new_person_id))
             ORDER BY c.id DESC
             """);
         command.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
@@ -720,7 +754,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<UnassignedFaceRecord> GetPersonFaces(long personId, int limit = 500, string? modelVersion = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH person_faces AS (
                 SELECT f.*,a.person_id,a.state
                 FROM face_person_assignments a
@@ -728,10 +762,11 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                 JOIN images i ON i.id=f.image_id AND i.status='active'
                 WHERE a.person_id=$person AND a.state IN ('confirmed','suggested')
                   AND ($model IS NULL OR f.model_version=$model)
+                  AND (a.state='confirmed' OR {{ReviewedFaceCopy}})
             ), ranked_faces AS (
                 SELECT f.*, ROW_NUMBER() OVER (
                     PARTITION BY f.model_version, COALESCE(NULLIF(i.sha256,''), printf('image:%d', i.id)), f.ordinal
-                    ORDER BY f.id) AS duplicate_rank
+                    ORDER BY CASE WHEN f.state='confirmed' THEN 0 ELSE 1 END, f.id) AS duplicate_rank
                 FROM person_faces f JOIN images i ON i.id=f.image_id AND i.status='active'
             )
             SELECT f.id, f.image_id, i.path, i.thumb_path, f.ordinal,
@@ -777,6 +812,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
                     PARTITION BY f.model_version, COALESCE(NULLIF(i.sha256,''), printf('image:%d', i.id)), f.ordinal
                     ORDER BY f.id) AS duplicate_rank
                 FROM detected_faces f JOIN images i ON i.id=f.image_id AND i.status='active'
+                JOIN face_review_states ignored ON ignored.face_id=f.id AND ignored.state='ignored'
                 WHERE f.is_archived=0 AND ($model IS NULL OR f.model_version=$model)
             )
             SELECT f.id, f.image_id, i.path, i.thumb_path, f.ordinal,
@@ -809,7 +845,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<FaceEmbeddingRecord> GetEmbeddingsForMatching(string? modelVersion = null, string? ownerKey = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             WITH shared_confirmed AS (
                 SELECT f2.image_id, f2.ordinal, MIN(a2.person_id) AS person_id
                 FROM detected_faces f2
@@ -838,6 +874,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
               AND ($model IS NULL OR f.model_version=$model)
               AND ($owner IS NULL OR owner.owner_key=$owner)
               AND (a.face_id IS NULL OR a.state IN ('suggested','confirmed') OR shared.person_id IS NOT NULL)
+              AND (a.state='confirmed' OR shared.person_id IS NOT NULL OR {{ReviewedFaceCopy}})
             ORDER BY f.id
             """);
         command.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
@@ -1149,7 +1186,7 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
 
     public IReadOnlyList<FaceCandidateClusterRecord> GetCandidateClusters(string? modelVersion = null)
     {
-        using var command = database.Command("""
+        using var command = database.Command($$"""
             SELECT c.id, c.model_version, f.id, f.image_id, i.path, i.thumb_path, f.ordinal,
                    f.box_x, f.box_y, f.box_width, f.box_height, f.confidence,
                    i.sha256, i.ahash, i.width, i.height
@@ -1159,7 +1196,8 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             JOIN images i ON i.id=f.image_id AND i.status='active'
             LEFT JOIN face_person_assignments a ON a.face_id=f.id
             LEFT JOIN face_review_states r ON r.face_id=f.id
-            WHERE a.face_id IS NULL AND r.face_id IS NULL
+            WHERE a.face_id IS NULL AND r.face_id IS NULL AND f.is_archived=0
+              AND {{ReviewedFaceCopy}}
               AND f.model_version=c.model_version
               AND ($model IS NULL OR c.model_version=$model)
               AND NOT EXISTS (

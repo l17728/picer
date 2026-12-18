@@ -445,6 +445,14 @@ public sealed partial class HttpIndexGateway : IIndexGateway, IMediaAssetGateway
         return await response.Content.ReadFromJsonAsync<IReadOnlyList<PersonSummary>>(Json, cancellationToken) ?? [];
     }
 
+    public async Task<IReadOnlyList<PersonSummary>> ListPeopleLiveAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await SendWithRetryAsync(
+            token => _client.GetAsync("api/gateway/v1/people", token), cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<IReadOnlyList<PersonSummary>>(Json, cancellationToken) ?? [];
+    }
+
     public async Task<GatewayPeopleBrowseSnapshot> GetPeopleBrowseSnapshotAsync(string view, string? modelVersion = null,
         long? personId = null, int limit = 500, CancellationToken cancellationToken = default)
     {

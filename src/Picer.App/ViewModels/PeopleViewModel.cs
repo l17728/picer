@@ -3394,7 +3394,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     {
         var selectedId = SelectedPerson?.Id;
         var values = _services.ServiceMode
-            ? await _services.Gateway.ListPeopleAsync()
+            ? await _services.Gateway.ListPeopleLiveAsync()
             : await UiWork.ReadSnapshotAsync("People.Dropdown", _database, reader => new PeopleService(reader).GetAll().ToArray());
         _suppressPersonSelectionLoad = true;
         try

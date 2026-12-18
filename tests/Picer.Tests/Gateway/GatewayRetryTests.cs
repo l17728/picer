@@ -58,16 +58,19 @@ public sealed class GatewayRetryTests
         await gateway.GetChangesAsync(new());
         foreach (var view in new[] { "summary", "pending", "ignored", "person" })
             Assert.Empty((await gateway.GetPeopleBrowseSnapshotAsync(view, personId: 1)).SuggestedGroups);
+        await gateway.ListPeopleLiveAsync();
         await gateway.ListPeopleAsync();
 
         Assert.Equal(4, handler.LiveViews);
         Assert.True(handler.CatalogUsedSnapshot);
+        Assert.True(handler.HasLiveCatalogRead);
     }
 
     private sealed class PeopleSnapshotHandler : HttpMessageHandler
     {
         public int LiveViews { get; private set; }
         public bool CatalogUsedSnapshot { get; private set; }
+        public bool HasLiveCatalogRead { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -84,7 +87,8 @@ public sealed class GatewayRetryTests
             Assert.EndsWith("/people", uri.AbsolutePath);
             if (uri.Query.Length == 0)
             {
-                CatalogUsedSnapshot = pinned;
+                if (pinned) CatalogUsedSnapshot = true;
+                else HasLiveCatalogRead = true;
                 return Task.FromResult(Success());
             }
 
