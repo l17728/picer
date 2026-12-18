@@ -925,6 +925,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var keepPerson = loadFaces && displayedKind == DisplayedFaceCollectionKind.NamedPerson
             && selectedPersonId.HasValue && snapshot.People.Any(person => person.Id == selectedPersonId);
         var keepPending = loadFaces && displayedKind == DisplayedFaceCollectionKind.Unassigned;
+        var keepIgnored = displayedKind == DisplayedFaceCollectionKind.Ignored;
         var selectedCluster = SelectedCandidateCluster;
         var selectedSuggestedGroup = SelectedSuggestedPersonGroup;
         var suggestedGroups = snapshot.SuggestedGroups.Any(group => group.IsAssignmentConflict)
@@ -953,7 +954,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             _clusterLoadCancellation?.Cancel();
             _collectionLoadCancellation?.Cancel();
             SelectedClusterFace = null;
-            if (!keepPending)
+            if (!keepPending && !keepIgnored)
             {
                 SelectedDisplayedFace = null;
                 DisplayedFaces.Clear();
@@ -2814,14 +2815,18 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task ShowIgnoredFacesAsync()
     {
+        var preserveDisplayed = DisplayedCollectionKind == DisplayedFaceCollectionKind.Ignored;
         _collectionLoadCancellation?.Cancel();
         _collectionLoadCancellation?.Dispose();
         SelectedPerson = null;
         SelectedCandidateCluster = null;
         DisplayedCollectionKind = DisplayedFaceCollectionKind.Ignored;
-        DisplayedFaces.Clear();
-        DisplayedFacesTitle = "不分类 · 正在加载…";
-        StatusText = "正在加载不分类人脸…";
+        if (!preserveDisplayed)
+        {
+            DisplayedFaces.Clear();
+            DisplayedFacesTitle = "不分类 · 正在加载…";
+            StatusText = "正在加载不分类人脸…";
+        }
         var cancellation = _collectionLoadCancellation = new CancellationTokenSource();
         try
         {
@@ -2837,14 +2842,22 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Ignored) return;
             var items = _services.ServiceMode ? records.Select(CreateFaceItem).ToArray()
                 : await BuildBurstAwareFaceItemsAsync(records, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
             if (DisplayedCollectionKind != DisplayedFaceCollectionKind.Ignored) return;
-            await UiWork.AddInBatchesAsync(items, item =>
+            if (preserveDisplayed)
             {
-                if (_queuedRemovalInView.Contains(item.FaceId)) return;
-                DisplayedFaces.Add(item);
-                QueueDisplayedFaceThumbnail(item, cancellation.Token);
-                DisplayedFacesTitle = $"不分类 · {DisplayedFaces.Count}/{items.Count} 项";
-            }, cancellation.Token, batchSize: 30);
+                UpdateDisplayedFaces(items.Where(item => !_queuedRemovalInView.Contains(item.FaceId)).ToArray());
+            }
+            else
+            {
+                await UiWork.AddInBatchesAsync(items, item =>
+                {
+                    if (_queuedRemovalInView.Contains(item.FaceId)) return;
+                    DisplayedFaces.Add(item);
+                    QueueDisplayedFaceThumbnail(item, cancellation.Token);
+                    DisplayedFacesTitle = $"不分类 · {DisplayedFaces.Count}/{items.Count} 项";
+                }, cancellation.Token, batchSize: 30);
+            }
             DisplayedFacesTitle = $"不分类（{records.Count}）";
             StatusText = records.Count == 0 ? "当前没有标记为不分类的人脸" : $"已显示 {records.Count} 张不分类人脸";
         }
@@ -2854,7 +2867,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             AppLogger.Error("People ignored-faces load failed", exception);
             if (!cancellation.IsCancellationRequested)
             {
-                DisplayedFacesTitle = "不分类 · 加载失败";
+                if (!preserveDisplayed) DisplayedFacesTitle = "不分类 · 加载失败";
                 StatusText = "人脸加载失败，请刷新；详细信息已写入日志";
             }
         }
