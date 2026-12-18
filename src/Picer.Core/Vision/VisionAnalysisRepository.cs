@@ -484,6 +484,9 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
     }
 
     public IReadOnlyList<UnassignedFaceRecord> GetUnassignedFaces(int limit = 500, string? modelVersion = null)
+        => ReadUnassignedFaces(Math.Clamp(limit, 1, 5000), modelVersion).ToList();
+
+    private IEnumerable<UnassignedFaceRecord> ReadUnassignedFaces(int? limit, string? modelVersion)
     {
         using var command = database.Command($$"""
             WITH ranked_faces AS (
@@ -528,100 +531,35 @@ public sealed class VisionAnalysisRepository(PicerDatabase database)
             ORDER BY f.created_utc DESC, f.id DESC
             LIMIT $limit
             """);
-        var requestedLimit = Math.Clamp(limit, 1, 5000);
-        command.Parameters.AddWithValue("$limit", Math.Min(20000, requestedLimit * 4));
+        command.Parameters.AddWithValue("$limit", limit is int max ? Math.Min(20000, max * 4) : -1);
         command.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
-        var values = new List<UnassignedFaceRecord>();
         var deduplicator = new FaceSourceDeduplicator();
         using var reader = command.ExecuteReader();
-        while (reader.Read() && values.Count < requestedLimit)
+        var count = 0;
+        while ((limit is null || count < limit) && reader.Read())
         {
             if (deduplicator.IsDuplicateAndAdd(ReadSelectedFaceSignature(reader, 13))) continue;
-            values.Add(new UnassignedFaceRecord(
+            count++;
+            yield return new UnassignedFaceRecord(
                 reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt32(4),
                 new NormalizedFaceBox(reader.GetFloat(5), reader.GetFloat(6), reader.GetFloat(7), reader.GetFloat(8)),
                 reader.GetFloat(9), reader.IsDBNull(10) ? null : reader.GetInt64(10),
                 reader.IsDBNull(11) ? null : reader.GetString(11),
-                reader.IsDBNull(12) ? null : reader.GetString(12)));
+                reader.IsDBNull(12) ? null : reader.GetString(12));
         }
-        return values;
     }
 
     public FaceWorkQueueCounts GetFaceWorkQueueCounts(string? modelVersion = null)
     {
-        using var command = database.Command($$"""
-            WITH ranked_faces AS (
-                SELECT f.*, i.sha256, i.ahash, i.width, i.height,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY f.model_version, COALESCE(NULLIF(i.sha256,''), printf('image:%d', i.id)), f.ordinal
-                           ORDER BY
-                               CASE WHEN a.face_id IS NULL AND r.face_id IS NULL THEN 0 ELSE 1 END,
-                               CASE WHEN EXISTS (SELECT 1 FROM face_candidate_members pcm WHERE pcm.face_id=f.id) THEN 1 ELSE 0 END,
-                               f.id) AS duplicate_rank,
-                       a.state AS assignment_state
-                FROM detected_faces f
-                JOIN images i ON i.id=f.image_id AND i.status='active'
-                LEFT JOIN face_person_assignments a ON a.face_id=f.id
-                LEFT JOIN face_review_states r ON r.face_id=f.id
-                WHERE f.is_archived=0 AND ($model IS NULL OR f.model_version=$model)
-                  AND {{ReviewedFaceCopy}}
-            )
-            SELECT assignment_state, sha256, ahash, width, height,
-                   f.box_x, f.box_y, f.box_width, f.box_height, f.confidence
-            FROM ranked_faces f
-            WHERE f.duplicate_rank=1 AND (f.assignment_state IS NULL OR f.assignment_state='suggested')
-              AND NOT EXISTS (SELECT 1 FROM face_review_states rr WHERE rr.face_id=f.id)
-              AND NOT EXISTS (
-                  SELECT 1 FROM face_candidate_members cm
-                  JOIN face_candidate_clusters cc ON cc.id=cm.cluster_id
-                  JOIN detected_faces cf ON cf.id=cm.face_id
-                  WHERE cc.model_version=f.model_version
-                    AND cf.image_id=f.image_id AND cf.ordinal=f.ordinal)
-            ORDER BY CASE f.assignment_state WHEN 'suggested' THEN 0 ELSE 1 END, f.id
-            """);
-        command.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
-        var deduplicator = new FaceSourceDeduplicator();
         var suggested = 0;
         var unassigned = 0;
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
+        foreach (var face in ReadUnassignedFaces(null, modelVersion))
         {
-            var signature = new FaceSourceSignature(
-                reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetInt64(2),
-                reader.GetInt32(3), reader.GetInt32(4),
-                new NormalizedFaceBox(reader.GetFloat(5), reader.GetFloat(6), reader.GetFloat(7), reader.GetFloat(8)));
-            if (deduplicator.IsDuplicateAndAdd(signature)) continue;
-            if (string.Equals(reader.IsDBNull(0) ? null : reader.GetString(0), "suggested", StringComparison.Ordinal)) suggested++;
+            if (face.AssignmentState == "suggested") suggested++;
             else unassigned++;
         }
-        var candidate = 0;
-        using (var candidates = database.Command($$"""
-            SELECT i.sha256, i.ahash, i.width, i.height,
-                   f.box_x, f.box_y, f.box_width, f.box_height, f.confidence
-            FROM face_candidate_members cm
-            JOIN face_candidate_clusters cc ON cc.id=cm.cluster_id
-            JOIN detected_faces f ON f.id=cm.face_id AND f.model_version=cc.model_version AND f.is_archived=0
-            JOIN images i ON i.id=f.image_id AND i.status='active'
-            LEFT JOIN face_person_assignments a ON a.face_id=f.id
-            LEFT JOIN face_review_states r ON r.face_id=f.id
-            WHERE a.face_id IS NULL AND r.face_id IS NULL AND {{ReviewedFaceCopy}}
-              AND ($model IS NULL OR cc.model_version=$model)
-            """))
-        {
-            candidates.Parameters.AddWithValue("$model", (object?)modelVersion ?? DBNull.Value);
-            var candidateDeduplicator = new FaceSourceDeduplicator();
-            using var candidateReader = candidates.ExecuteReader();
-            while (candidateReader.Read())
-            {
-                var signature = new FaceSourceSignature(
-                    candidateReader.IsDBNull(0) ? null : candidateReader.GetString(0), candidateReader.GetInt64(1),
-                    candidateReader.GetInt32(2), candidateReader.GetInt32(3),
-                    new NormalizedFaceBox(candidateReader.GetFloat(4), candidateReader.GetFloat(5),
-                        candidateReader.GetFloat(6), candidateReader.GetFloat(7)));
-                if (!candidateDeduplicator.IsDuplicateAndAdd(signature)) candidate++;
-            }
-        }
+        var candidate = GetCandidateClusters(modelVersion).Sum(group => group.Faces.Count);
         return new FaceWorkQueueCounts(suggested + unassigned + candidate, suggested, unassigned, candidate);
     }
 

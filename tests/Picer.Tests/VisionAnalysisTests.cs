@@ -659,6 +659,33 @@ public sealed class VisionAnalysisTests : IDisposable
     }
 
     [Fact]
+    public void FaceWorkQueueDoesNotCountCandidateGroupWithOnlyOneVisibleMember()
+    {
+        const string model = "queue-model";
+        for (var index = 1; index <= 3; index++)
+        {
+            var image = _database.UpsertImage(new ImageRecord
+            {
+                SourceId = _image.SourceId, Path = Path.Combine(_root, $"queue-{index}.jpg"),
+                FileSize = 10, Sha256 = new string((char)('a' + index), 64), Width = 100, Height = 100,
+                ModifiedUtc = DateTime.UtcNow, IndexedUtc = DateTime.UtcNow, Status = ImageStatus.Active
+            });
+            _database.UpsertMirroredFace(new(100 + index, image.Id, model, 0, 0, 0, .7, .7, .99,
+                null, new byte[8], DateTime.UtcNow.ToString("O")));
+        }
+
+        var repository = new VisionAnalysisRepository(_database);
+        repository.ReplaceCandidateClusters(model, [new CandidateClusterDraft([(101L, .9), (102L, .8)])]);
+        Assert.Equal(new FaceWorkQueueCounts(3, 0, 1, 2), repository.GetFaceWorkQueueCounts(model));
+
+        new PeopleService(_database).ApplyClassificationChange(new FaceClassificationChange([102], "ignore"));
+
+        Assert.Empty(repository.GetCandidateClusters(model));
+        Assert.Equal(103, Assert.Single(repository.GetUnassignedFaces(modelVersion: model)).FaceId);
+        Assert.Equal(new FaceWorkQueueCounts(1, 0, 1, 0), repository.GetFaceWorkQueueCounts(model));
+    }
+
+    [Fact]
     public async Task NamedPersonViews_CollapseSameFileNameOrShaEvenWhenFaceDetectionsDiffer()
     {
         using (var update = _database.Command("UPDATE images SET sha256='shared-content' WHERE id=$id"))

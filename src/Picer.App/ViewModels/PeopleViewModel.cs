@@ -2793,9 +2793,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 }, cancellation.Token, batchSize: 30);
             }
             UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
-            DisplayedFacesTitle = records.Count < snapshot.WorkQueue.Total
-                ? $"待处理人脸（已显示 {records.Count} / 共 {snapshot.WorkQueue.Total}）"
-                : $"待处理人脸（{snapshot.WorkQueue.Total}）";
+            var standaloneTotal = snapshot.WorkQueue.Suggested + snapshot.WorkQueue.Unassigned;
+            DisplayedFacesTitle = records.Count < standaloneTotal
+                ? $"待处理人脸（已显示 {records.Count} / 共 {standaloneTotal}）"
+                : $"待处理人脸（{standaloneTotal}）";
             AppLogger.Info($"People pending-faces load completed; records={records.Count}; rendered={DisplayedFaces.Count}; elapsedMs={stopwatch.ElapsedMilliseconds}");
         }
         catch (OperationCanceledException) { AppLogger.Info($"People pending-faces load canceled; elapsedMs={stopwatch.ElapsedMilliseconds}"); }
