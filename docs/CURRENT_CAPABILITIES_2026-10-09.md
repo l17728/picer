@@ -2,7 +2,7 @@
 
 ## 2026-12-18 正式运行基线
 
-- Windows x64 正式 GUI 和 Linux x64 生产 IndexService 均已切换至 `036895c`。人物页、图库及视频人物选择使用实时读取。共用的精确副本规则覆盖复核列表，已命名和不分类从实际有标注的副本中选择展示代表。[构建和生产验收](FACE_SOURCE_REVIEW_2026-12-18.md)
+- Windows x64 正式 GUI 和 Linux x64 生产 IndexService 均已切换至 `dc4497a`。人物页、图库及视频人物选择使用实时读取。共用的精确副本规则覆盖复核列表，已命名和不分类从实际有标注的副本中选择展示代表。待处理汇总使用列表的筛选结果。[副本复核](FACE_SOURCE_REVIEW_2026-12-18.md) · [队列计数与生产验收](FACE_QUEUE_COUNT_2026-12-18.md)
 - 冲突复核记录正确归属与被否定的人物，两者随事务及撤销回执流转。人脸小图临时失败会重试，停滚后低优先级预取后两屏。[复核回馈](FACE_CONFLICT_NEGATIVE_FEEDBACK_2026-12-18.md) · [小图预取](PEOPLE_VIEWPORT_PREFETCH_2026-12-18.md)
 - 分类树的「用户标签」与标签页共用账户目录，正式 GUI 曾回读全部 47 个标签。InsightFace 自动评估已达到独立样本门槛，最新评估维持 `0.415`。[标签验收](CLASSIFICATION_USER_TAG_TREE_2026-12-17.md) · [校准复验](OPTIMIZATION_ACCEPTANCE_2026-12-17.md)
 
