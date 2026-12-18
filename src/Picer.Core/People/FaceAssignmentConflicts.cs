@@ -57,6 +57,20 @@ public sealed partial class PeopleService
                 || database.IsFaceConflictResolved(faceId, transaction))
                 throw new InvalidOperationException("face_assignment_conflict_changed");
         MoveFacesCore([faceId], change.PersonId!.Value, transaction);
+        if (change.PersonId == change.ExpectedManualPersonId)
+        {
+            // Keeping the manual assignment rejects the conflicting model suggestion,
+            // while moving to the suggested person already rejects the old assignment.
+            var rejectedPersonId = change.ExpectedSuggestedPersonId!.Value;
+            using var reject = ClassificationCommand("""
+                INSERT OR IGNORE INTO face_person_rejections(face_id, person_id, created_utc)
+                VALUES($face, $person, $now)
+                """, faceId, transaction);
+            reject.Parameters.AddWithValue("$person", rejectedPersonId);
+            reject.Parameters.AddWithValue("$now", Format(DateTime.UtcNow));
+            if (reject.ExecuteNonQuery() > 0)
+                database.RecordFacePersonRejection(faceId, rejectedPersonId, true, transaction);
+        }
         database.SetFaceConflictResolved(faceId, true, transaction);
         database.RecordFaceManualState(faceId, transaction);
     }

@@ -822,10 +822,16 @@ public sealed class VisionAnalysisTests : IDisposable
         Assert.Contains(repository.GetPersonFaces(choice), item => item.FaceId == face);
         var edit = Assert.Single(_database.GetPendingMetadataEdits(), item => item.Kind == "face-state" && item.EntityId == face);
         Assert.True(PicerDatabase.ParseFaceManualState(edit.Value).ConflictResolved);
+        var wrongPerson = keepManual ? suggested.Id : manual.Id;
+        var rejected = Assert.Single(repository.GetRejectedFaceEmbeddings(model), item => item.FaceId == face);
+        Assert.Equal(wrongPerson, rejected.PersonId);
+        var rejectionEdit = Assert.Single(_database.GetPendingMetadataEdits(), item => item.Kind == "face-rejection" && item.EntityId == face);
+        Assert.True(PicerDatabase.ParseFacePersonRejection(rejectionEdit.Value).Rejected);
 
         people.UndoClassificationChange(receipt);
         Assert.Contains(repository.GetSuggestedPersonGroups(model).SelectMany(item => item.Faces), item => item.FaceId == face);
         Assert.Contains(repository.GetPersonFaces(manual.Id), item => item.FaceId == face);
+        Assert.DoesNotContain(repository.GetRejectedFaceEmbeddings(model), item => item.FaceId == face);
 
         long Insert(int index, long person, float[] floats)
         {
