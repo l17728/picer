@@ -113,13 +113,17 @@ public partial class MainWindow : Window
         if (Math.Abs(e.VerticalChange) <= .01 && Math.Abs(e.HorizontalChange) <= .01
             && Math.Abs(e.ExtentHeightChange) <= .01 && Math.Abs(e.ViewportHeightChange) <= .01
             && Math.Abs(e.ViewportWidthChange) <= .01) return;
-        if (sender is not ListBox list) return;
+        if (sender is ListBox list) SchedulePeopleViewport(list);
+    }
+
+    private void SchedulePeopleViewport(ListBox list)
+    {
         var panel = FindVisualChild<Controls.VirtualizingWrapPanel>(list);
         var range = panel?.GetViewportItemRange() ?? (-1, -1);
         var visible = range.First >= 0
             ? Enumerable.Range(range.First, Math.Max(0, range.Last - range.First + 1))
             : Enumerable.Empty<int>();
-        _mainVm.People.ScheduleDisplayedFaceThumbnails(visible);
+        _mainVm.People.ScheduleDisplayedFaceThumbnails(visible, panel?.GetViewportItemRange(3).Last);
     }
 
     private async void CandidateThumbnail_Loaded(object sender, RoutedEventArgs e)
@@ -652,6 +656,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(e.Source, MainTabs) || DataContext is not MainViewModel) return;
         var tab = MainTabs.SelectedIndex;
         if (tab < 0 || tab > 4) return;
+        _mainVm.People.SetDisplayedFacePageActive(tab == 2);
         var page = tab switch { 0 => "directory", 1 => "search", 2 => "people", 3 => "catalog", _ => "video" };
         var visit = _visitedMainTabs.Add(tab) ? "first" : "return";
         var started = Stopwatch.GetTimestamp();
@@ -674,6 +679,7 @@ public partial class MainWindow : Window
         };
         await load;
         await renderTurn;
+        if (tab == 2 && MainTabs.SelectedIndex == tab) SchedulePeopleViewport(PeopleFacesList);
         if (tab >= 2 && MainTabs.SelectedIndex == tab)
             AppLogger.Info($"GUI page timing; page={page}; visit={visit}; stage=load-completed; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
     }

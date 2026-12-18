@@ -1,4 +1,5 @@
 using System.IO;
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Windows.Threading;
 using Picer.App;
@@ -16,9 +17,10 @@ public sealed class PeopleThumbnailLifecycleTests
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=");
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ThumbnailLoaderSurvivesCategoryChangesAndRetriesTransientRemoteFailures(bool remote)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ThumbnailLoaderSurvivesCategoryChangesAndRespectsThePrefetchWindow(bool remote, bool prefetch)
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-people-lifecycle-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -39,11 +41,32 @@ public sealed class PeopleThumbnailLifecycleTests
                     using var content = new MemoryStream(SampleImage);
                     var path = remote ? null : await thumbnails.StoreAsync(123, content);
                     using var cache = new RemoteThumbnailCache(Path.Combine(root, "remote-thumbs"));
-                    var gateway = remote ? new RecoveringThumbnailGateway() : null;
+                    var gateway = remote ? new RecoveringThumbnailGateway(failFirst: !prefetch) : null;
                     stage = "缩略图已缓存";
                     using var viewModel = new PeopleViewModel(database, people, repository, null, thumbnails,
                         new FaceSuggestionEngine(repository, people), new UnknownFaceClusterer(repository), null, gateway,
                         new ClientServices { ServiceMode = remote, RemoteThumbnails = cache });
+                    if (prefetch)
+                    {
+                        stage = "验证停滚后两屏预取";
+                        foreach (var id in Enumerable.Range(1, 9))
+                            viewModel.DisplayedFaces.Add(new(new(id, id, "unavailable-source.jpg", null, 0,
+                                new NormalizedFaceBox(0, 0, 1, 1), 1)));
+                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1], prefetchLastIndex: 5);
+                        var deadline = DateTime.UtcNow.AddSeconds(8);
+                        while (!viewModel.DisplayedFaces.Take(6).All(face => face.HasThumbnail) && DateTime.UtcNow < deadline)
+                            await Task.Delay(20);
+                        Assert.All(viewModel.DisplayedFaces.Take(6), face => Assert.True(face.HasThumbnail));
+                        Assert.Equal(new long[] { 1, 2 }, gateway!.Requested.Take(2).Order().ToArray());
+                        Assert.Equal(new long[] { 3, 4, 5, 6 }, gateway.Requested.Skip(2).ToArray());
+
+                        viewModel.ScheduleDisplayedFaceThumbnails([2, 3], prefetchLastIndex: 7);
+                        viewModel.SetDisplayedFacePageActive(false);
+                        await Task.Delay(450);
+                        Assert.Equal(6, gateway.Requested.Count);
+                        return;
+                    }
+
                     for (var iteration = 0; iteration < 3; iteration++)
                     {
                         stage = $"切换分类 {iteration + 1}";
@@ -63,7 +86,7 @@ public sealed class PeopleThumbnailLifecycleTests
                         Assert.True(face.HasThumbnail);
                         if (!remote) Assert.Equal(path, face.FaceThumbnailPath);
                     }
-                    if (gateway is not null) Assert.Equal(2, gateway.Requests);
+                    if (gateway is not null) Assert.Equal(2, gateway.Requested.Count);
                 }
                 catch (Exception exception) { failure = exception; }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
@@ -77,13 +100,17 @@ public sealed class PeopleThumbnailLifecycleTests
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
 
-    private sealed class RecoveringThumbnailGateway : IMediaAssetGateway
+    private sealed class RecoveringThumbnailGateway(bool failFirst) : IMediaAssetGateway
     {
-        public int Requests { get; private set; }
+        private int _requests;
+        public ConcurrentQueue<long> Requested { get; } = new();
 
-        public Task<Stream?> OpenFaceThumbnailAsync(long faceId, string? agentId = null, CancellationToken cancellationToken = default) =>
-            ++Requests == 1 ? Task.FromException<Stream?>(new HttpRequestException())
+        public Task<Stream?> OpenFaceThumbnailAsync(long faceId, string? agentId = null, CancellationToken cancellationToken = default)
+        {
+            Requested.Enqueue(faceId);
+            return Interlocked.Increment(ref _requests) == 1 && failFirst ? Task.FromException<Stream?>(new HttpRequestException())
                 : Task.FromResult<Stream?>(new MemoryStream(SampleImage));
+        }
 
         public Task<Stream?> OpenVideoThumbnailAsync(long videoId, string? agentId = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

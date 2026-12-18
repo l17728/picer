@@ -237,11 +237,11 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel, IScrollInfo
     /// <summary>Returns the item range at the current scroll position. This is
     /// based on layout/offset, not on recycled WPF containers (which can lag
     /// one measure pass behind a scrollbar drag).</summary>
-    public (int First, int Last) GetViewportItemRange()
+    public (int First, int Last) GetViewportItemRange(int viewportCount = 1)
     {
         if (_layouts.Length == 0) return (-1, -1);
         var first = FindFirstVisibleIndex(_offset.Y);
-        var last = FindLastVisibleIndex(_offset.Y + _viewport.Height);
+        var last = FindLastVisibleIndex(_offset.Y + _viewport.Height * viewportCount);
         return (Math.Max(0, first), Math.Min(_layouts.Length - 1, last));
     }
     public ScrollViewer? ScrollOwner { get; set; }

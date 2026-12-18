@@ -58,6 +58,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private readonly SemaphoreSlim _faceCropLoadGate = new(8, 8);
     private Task? _displayedThumbnailWorker;
     private int[] _displayedVisibleIndices = [];
+    private int _displayedPrefetchLastIndex = -1;
+    private long _displayedViewportChangedAt;
+    private bool _displayedFacePageActive = true;
+    private CancellationTokenSource? _displayedPrefetchCancellation;
     private CancellationTokenSource _displayedThumbnailCancellation = new();
     private CancellationTokenSource? _pageLoadCancellation;
     private CancellationTokenSource? _personLoadCancellation;
@@ -103,7 +107,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap, bool Retryable = false);
 
-    private async Task<FaceThumbnailResult> GetFaceThumbnailAsync(UnassignedFaceRecord face, CancellationToken cancellationToken = default)
+    private async Task<FaceThumbnailResult> GetFaceThumbnailAsync(UnassignedFaceRecord face, CancellationToken cancellationToken = default, bool prefetch = false)
     {
         if (_mediaGateway is not null && _services.ServiceMode)
         {
@@ -120,7 +124,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                         var stream = await _mediaGateway.OpenFaceThumbnailAsync(face.FaceId, cancellationToken: token).ConfigureAwait(false);
                         if (stream is null) AppLogger.Warn("Remote face thumbnail missing from source response");
                         return stream;
-                    }, cancellationToken).ConfigureAwait(false);
+                    }, cancellationToken, prefetch).ConfigureAwait(false);
                 if (decoded is not null && legacy is not null)
                     try { File.Delete(legacy); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 return new(null, decoded);
@@ -3413,16 +3417,33 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void ScheduleDisplayedFaceThumbnails(IEnumerable<int>? visibleIndices = null)
+    internal void SetDisplayedFacePageActive(bool active)
     {
+        if (_displayedFacePageActive == active) return;
+        _displayedFacePageActive = active;
+        if (!active)
+        {
+            ResetDisplayedThumbnailRequests();
+            _displayedVisibleIndices = [];
+            _displayedPrefetchLastIndex = -1;
+        }
+    }
+
+    public void ScheduleDisplayedFaceThumbnails(IEnumerable<int>? visibleIndices = null, int? prefetchLastIndex = null)
+    {
+        if (!_displayedFacePageActive) return;
         if (visibleIndices is not null)
         {
             var next = visibleIndices.ToArray();
-            if (next.Length > 0 && _displayedVisibleIndices.Length > 0 && !next.Intersect(_displayedVisibleIndices).Any())
+            _displayedViewportChangedAt = Stopwatch.GetTimestamp();
+            _displayedPrefetchCancellation?.Cancel();
+            if (_displayedPrefetchCancellation is null && next.Length > 0
+                && _displayedVisibleIndices.Length > 0 && !next.Intersect(_displayedVisibleIndices).Any())
             {
                 ResetDisplayedThumbnailRequests();
             }
             _displayedVisibleIndices = next;
+            _displayedPrefetchLastIndex = prefetchLastIndex ?? -1;
         }
         if (_displayedThumbnailWorker is null || _displayedThumbnailWorker.IsCompleted)
             _displayedThumbnailWorker = LoadViewportThumbnailsAsync(_displayedThumbnailCancellation.Token);
@@ -3433,6 +3454,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         if (args.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Reset) return;
         ResetDisplayedThumbnailRequests();
         _displayedVisibleIndices = [];
+        _displayedPrefetchLastIndex = -1;
     }
 
     private void ResetDisplayedThumbnailRequests()
@@ -3505,10 +3527,27 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 var pending = Pending(viewport);
                 if (pending.Length == 0)
                 {
-                    var next = viewport.Max() + 1;
-                    pending = Pending(Enumerable.Range(next, Math.Min(viewport.Length, DisplayedFaces.Count - next)));
+                    if (visible.Length == 0) return;
+                    var next = visible.Max() + 1;
+                    var end = Math.Min(_displayedPrefetchLastIndex + 1, DisplayedFaces.Count);
+                    if (end <= next) return;
+                    var ahead = Pending(Enumerable.Range(next, end - next)).FirstOrDefault();
+                    if (ahead is null) return;
+                    using var prefetch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    _displayedPrefetchCancellation = prefetch;
+                    try
+                    {
+                        var idleRemaining = TimeSpan.FromMilliseconds(350) - Stopwatch.GetElapsedTime(_displayedViewportChangedAt);
+                        if (idleRemaining > TimeSpan.Zero) await Task.Delay(idleRemaining, prefetch.Token);
+                        await LoadDisplayedFaceThumbnailAsync(ahead, prefetch.Token, prefetch: true);
+                    }
+                    catch (OperationCanceledException) when (prefetch.IsCancellationRequested) { }
+                    finally
+                    {
+                        if (ReferenceEquals(_displayedPrefetchCancellation, prefetch)) _displayedPrefetchCancellation = null;
+                    }
+                    continue;
                 }
-                if (pending.Length == 0) return;
                 await Task.WhenAll(pending.Select(item => LoadDisplayedFaceThumbnailAsync(item, cancellationToken)));
                 if (cancellationToken.IsCancellationRequested) return;
                 var missing = pending.Count(item => !item.HasThumbnail);
@@ -3522,7 +3561,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) { }
     }
 
-    private async Task LoadDisplayedFaceThumbnailAsync(UnassignedFaceViewModel item, CancellationToken cancellationToken = default)
+    private async Task LoadDisplayedFaceThumbnailAsync(UnassignedFaceViewModel item, CancellationToken cancellationToken = default, bool prefetch = false)
     {
         if (item.HasThumbnail || item.IsThumbnailLoading) return;
         item.IsThumbnailLoading = true;
@@ -3537,7 +3576,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 try
                 {
                     if (!DisplayedFaces.Contains(item)) return;
-                    image = await GetFaceThumbnailAsync(item.Record, cancellationToken);
+                    image = await GetFaceThumbnailAsync(item.Record, cancellationToken, prefetch);
                 }
                 finally { _faceCropLoadGate.Release(); }
                 if (!image.Retryable || attempt == maximumAttempts) break;
