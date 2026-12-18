@@ -451,7 +451,9 @@ public sealed partial class HttpIndexGateway : IIndexGateway, IMediaAssetGateway
         var query = $"view={Uri.EscapeDataString(view)}&limit={Math.Clamp(limit, 1, 5000)}";
         if (!string.IsNullOrWhiteSpace(modelVersion)) query += $"&modelVersion={Uri.EscapeDataString(modelVersion)}";
         if (personId is > 0) query += $"&personId={personId.Value}";
-        using var response = await GetSnapshotReadAsync($"api/gateway/v1/people?{query}", cancellationToken);
+        // Interactive review must see the latest commits even while mirror sync holds an older read cut.
+        using var response = await SendWithRetryAsync(
+            token => _client.GetAsync($"api/gateway/v1/people?{query}", token), cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<GatewayPeopleBrowseSnapshot>(Json, cancellationToken)
             ?? throw new InvalidDataException("Empty people browse snapshot.");

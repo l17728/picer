@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using Picer.Core.Gateway;
 
 namespace Picer.Tests;
@@ -45,6 +46,56 @@ public sealed class GatewayRetryTests
         using var gateway = new HttpIndexGateway(client);
         await Assert.ThrowsAsync<HttpRequestException>(() => gateway.ListSourcesAsync());
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task InteractivePeopleViewsDoNotReuseTheMirrorReadSnapshot()
+    {
+        using var handler = new PeopleSnapshotHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
+        using var gateway = new HttpIndexGateway(client);
+
+        await gateway.GetChangesAsync(new());
+        foreach (var view in new[] { "summary", "pending", "ignored", "person" })
+            Assert.Empty((await gateway.GetPeopleBrowseSnapshotAsync(view, personId: 1)).SuggestedGroups);
+        await gateway.ListPeopleAsync();
+
+        Assert.Equal(4, handler.LiveViews);
+        Assert.True(handler.CatalogUsedSnapshot);
+    }
+
+    private sealed class PeopleSnapshotHandler : HttpMessageHandler
+    {
+        public int LiveViews { get; private set; }
+        public bool CatalogUsedSnapshot { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/changes", StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new GatewayChangePage("epoch", 1, 1, false, false, 1, [])
+                        { Snapshot = "mirror-cut" })
+                });
+
+            var pinned = request.Headers.TryGetValues("X-Picer-Read-Snapshot", out var values)
+                && values.Single() == "mirror-cut";
+            Assert.EndsWith("/people", uri.AbsolutePath);
+            if (uri.Query.Length == 0)
+            {
+                CatalogUsedSnapshot = pinned;
+                return Task.FromResult(Success());
+            }
+
+            Assert.False(pinned);
+            LiveViews++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new GatewayPeopleBrowseSnapshot([], [], [], [], new(0, 0, 0, 0),
+                    new(0, 0, 0, 0, 0, 0), 0, new(0, 0, 0, 0), []))
+            });
+        }
     }
 
     private static HttpResponseMessage Busy(int seconds)
