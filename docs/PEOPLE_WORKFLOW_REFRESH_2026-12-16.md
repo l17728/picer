@@ -8,3 +8,7 @@
 
 Release 严格发布通过。构建路径为 G:/picer/artifacts/people-workflow-diagnostics-20261216/gui/Picer.App.exe。
 应用 DLL 的 SHA-256 为 03308093AE154E5CC54AFA0F41C515C5F327F7EA9BBDC92B8DBB4C9CE66EA491。
+
+## 2026-12-18 状态补注
+
+后续分别修复[同步旧快照刷回](LIVE_PEOPLE_REVIEW_2026-12-18.md)和[相同照片的未处理副本再次排队](FACE_SOURCE_REVIEW_2026-12-18.md)。

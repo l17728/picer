@@ -6,6 +6,12 @@
 
 2026-11-28 分类窗口重试入口已进入正式 Release，功能提交 `16a9667`。程序路径、哈希、生产部署和真实窗口测试记录见 [分类窗口重试验收](CLASSIFICATION_GUI_RETRY_2026-11-28.md)。
 
+## 2026-12-18 人物页正式基线
+
+- 正式 GUI 源码为 `036895c`，Windows x64 路径为 `G:/picer/artifacts/face-source-review-20261218/gui/Picer.App.exe`，EXE SHA-256 为 `ABA440DDC6B6D344A5DC23B7D8D547B7120B7C6B71F0430D5A005F6E1C59FA6E`。开始菜单已切换。
+- 生产 IndexService 部署号为 `20261218T023906345Z`。Linux x64 路径为 `G:/picer/artifacts/face-source-review-20261218/server/20261218T023906345Z/publish/Picer.IndexService`，SHA-256 为 `5c627649101c219f745c77be5a266c2e6c6ce36f3fb16238d01bf57a6cd42e3b`。[发布及停写备份](FACE_SOURCE_REVIEW_2026-12-18.md)
+- 停写备份前核实远端只读诊断进程已退出，避免 SQLite 仍被测速探针打开。空间预检需考虑部署器复制旧二进制的额外占用。
+
 ## 必须遵守
 
 1. 每完成一个可验证功能，立即创建 Conventional Commit 并推送到 `origin/main`。

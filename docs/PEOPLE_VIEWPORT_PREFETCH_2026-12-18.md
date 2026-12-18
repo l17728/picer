@@ -7,3 +7,7 @@
 Windows x64 正式 Release 为 `G:/picer/artifacts/people-prefetch-20261218/gui/Picer.App.exe`，应用 DLL 的 SHA-256 为 `B626E9159F28C594DF6113532CB57EAD59A0130B9E9286169843ABE059E75A26`，EXE SHA-256 为 `3BFE8E1FD69C714E4A629AD3DF54386DF5DA4AC23051E81E8386AE1E4D8803A3`。严格构建通过。10 项缩略图及桌面专项回归通过，覆盖后两屏上限、可见小图优先、切页中止预取和暂时断连恢复。
 
 开始菜单已经切换，旧入口备份为发布目录中的 `previous-gui.lnk`。发布时本机仍在记录人工标注，现有会话保持打开，下一次启动正式入口时使用新版本。
+
+## 2026-12-18 状态补注
+
+两屏预取已随[当前正式 GUI](FACE_SOURCE_REVIEW_2026-12-18.md)启动。

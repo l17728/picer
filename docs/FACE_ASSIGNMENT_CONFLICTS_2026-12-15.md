@@ -41,3 +41,7 @@ Windows x64 自包含 Release 1.6.5 位于 `G:\picer\artifacts\face-conflicts-20
 源码 `dad6c92` 的 Debug 严格构建为 0 警告、0 错误，普通桌面回归 186 项中通过 182 项，4 项因超时失败。分类焦点用例在 `7a157b8` 给各步骤独立计时后，所在测试类定向复跑 2/2 通过。使用原测试构建定向复跑账户同步和浏览分页，4/4 通过，覆盖其余三个超时用例。完整桌面回归结果保留首轮计数。下一批普通核心回归仍在运行。构建日志和三个桌面 TRX 保存在 `G:\picer\artifacts\full-regression-dad6c92`。
 
 同一源码的完整普通核心回归已结束，1,391 项中首轮通过 1,390 项。云视觉并发用例 `ConcurrentAnalysisOverlapsDistinctContentButReusesSameContent` 首轮等待超时，使用原构建定向复跑 1/1 通过。证据为同目录的 `Picer.Tests.trx` 和 `core-timeout-rerun.trx`。
+
+## 2026-12-18 状态补注
+
+后续已加入[冲突负样本回馈](FACE_CONFLICT_NEGATIVE_FEEDBACK_2026-12-18.md)，并修复[旧快照刷回](LIVE_PEOPLE_REVIEW_2026-12-18.md)和[精确副本重复入队](FACE_SOURCE_REVIEW_2026-12-18.md)。
