@@ -209,9 +209,10 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReclaimedMalformedResponsesUseDifferentSamplingSeedsWithinTheJobBudget(bool transportFailureOnSecondAttempt)
+    [InlineData("json")]
+    [InlineData("timeout")]
+    [InlineData("proposal")]
+    public async Task ReclaimedMalformedResponsesUseDifferentSamplingSeedsWithinTheJobBudget(string secondFailure)
     {
         Add("sample.jpg");
         var config = Config with { Model = "Qwen3", MaximumCalls = 3 };
@@ -224,7 +225,8 @@ public sealed class ClassificationV2RuntimeTests : IDisposable
             using var request = System.Text.Json.JsonDocument.Parse(bytes);
             schemas.Add(request.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("name").GetString());
             seeds.Add(request.RootElement.GetProperty("seed").GetInt32());
-            if (transportFailureOnSecondAttempt && seeds.Count == 2) throw new TimeoutException();
+            if (seeds.Count == 2 && secondFailure == "timeout") throw new TimeoutException();
+            if (seeds.Count == 2 && secondFailure == "proposal") throw new InvalidDataException("classification_proposal_invalid");
             return Task.FromResult("""{"choices":[{"message":{"content":"{"}}]}""");
         });
         var worker = new ClassificationWorker(_db.OpenIndependentConnection, model);
