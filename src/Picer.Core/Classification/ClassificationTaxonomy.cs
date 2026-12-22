@@ -16,6 +16,7 @@ public sealed class ClassificationTaxonomy
     private static readonly HashSet<string> SupportedDimensions = new(StringComparer.Ordinal)
         { "subject", "nature", "place", "architecture", "activity", "event", "object", "environment", "document" };
     internal static bool IsSupportedDimension(string dimension) => SupportedDimensions.Contains(dimension);
+    internal static IEnumerable<string> DimensionNames => SupportedDimensions.Order(StringComparer.Ordinal);
     private readonly IReadOnlyDictionary<string, ClassificationLabel> _labels;
     private readonly Dictionary<string, string[]> _children;
     public IReadOnlyDictionary<string, ClassificationLabel> Labels => _labels;

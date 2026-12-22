@@ -48,15 +48,19 @@ public sealed partial class ClassificationModel
         候选 [ID,名称,定义,排除条件,维度]：
         """;
 
-    private static object ProposalFormat()
+    private static object ProposalFormat(ClassificationTaxonomySnapshot taxonomy, ClassificationContext context)
     {
-        var text = new { type = "string" };
-        var strings = new { type = "array", items = text };
-        return new { type = "object", properties = new { name = text, dimension = text, definition = text, exclusions = text, parentIds = strings, evidenceIds = strings },
+        static object Text(int limit) => new { type = "string", minLength = 1, maxLength = limit };
+        var parents = taxonomy.Labels.Where(label => label.Active).Select(label => label.Id).ToArray();
+        return new { type = "object", properties = new {
+            name = Text(80), definition = Text(1500), exclusions = Text(1000),
+            dimension = new { type = "string", @enum = ClassificationTaxonomy.DimensionNames },
+            parentIds = new { type = "array", minItems = 1, maxItems = 3, items = new { type = "string", @enum = parents } },
+            evidenceIds = new { type = "array", minItems = 1, items = new { type = "string", @enum = context.Evidence.Keys } } },
             required = new[] { "name", "dimension", "definition", "exclusions", "parentIds", "evidenceIds" }, additionalProperties = false };
     }
 
-    private static object ReviewFormat(ClassificationLabel[] candidates, string fingerprint, ClassificationTaxonomySnapshot? emptyReview, bool distinguishDepictions)
+    private static object ReviewFormat(ClassificationLabel[] candidates, string fingerprint, ClassificationTaxonomySnapshot? emptyReview, bool distinguishDepictions, object draft)
     {
         var ids = candidates.Select(label => label.Id).ToArray();
         var extras = new { type = "array", items = new { type = "string", minLength = 1, maxLength = 40 }, maxItems = MaximumReviewExtras };
@@ -79,7 +83,7 @@ public sealed partial class ClassificationModel
             new { type = "string", @enum = new[] { "visible", "depiction_only", "absent" } };
         properties["checks"] = new { type = "object", properties = ids.ToDictionary(id => id, _ => checkStatus), required = ids, additionalProperties = false };
         properties["additionalSubjects"] = extras;
-        properties["proposals"] = new { type = "array", items = ProposalFormat(), maxItems = 4 };
+        properties["proposals"] = new { type = "array", items = draft, maxItems = 4 };
         var schema = new { type = "object", properties, required = properties.Keys, additionalProperties = false };
         return new { type = "json_schema", json_schema = new { name = "review_visible_photo_topics", schema } };
     }

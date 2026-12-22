@@ -70,7 +70,8 @@ public sealed partial class ClassificationModel(
             ["max_tokens"] = structured && !context.RetryIncompleteOutput
                 ? Math.Min(configuration.MaximumOutputTokens, 2048) : configuration.MaximumOutputTokens,
             ["response_format"] = structured
-                ? (review ? ReviewFormat(candidates, fingerprint, context.ReviewEmpty ? taxonomy : null, distinguishDepictions) : EvidenceResponseFormat(assignableLabels, fingerprint, context.RetryIncompleteOutput))
+                ? (review ? ReviewFormat(candidates, fingerprint, context.ReviewEmpty ? taxonomy : null, distinguishDepictions, ProposalFormat(taxonomy, context))
+                    : EvidenceResponseFormat(assignableLabels, fingerprint, context.RetryIncompleteOutput, ProposalFormat(taxonomy, context)))
                 : new { type = "json_object" },
             ["messages"] = new object[]
             {
@@ -117,7 +118,7 @@ public sealed partial class ClassificationModel(
         return result with { VisuallyReviewed = review, PrimarySubjectReviewed = review && context.ReviewEmpty };
     }
 
-    private static object EvidenceResponseFormat(ClassificationLabel[] labels, string fingerprint, bool retry)
+    private static object EvidenceResponseFormat(ClassificationLabel[] labels, string fingerprint, bool retry, object draft)
     {
         var text = new { type = "string" };
         var strings = new { type = "array", items = text };
@@ -134,7 +135,6 @@ public sealed partial class ClassificationModel(
             required = new[] { "labelId", "cue", "support", "evidenceIds" },
             additionalProperties = false
         };
-        var draft = ProposalFormat();
         object Branch(string[] surfaces, ClassificationLabel[] eligible) => new
         {
             type = "object",
