@@ -11,10 +11,19 @@ public sealed record AccountServiceInstance(WebApplication App, AccountStore Acc
 
 public static class AccountServiceHost
 {
+    private sealed record ValidatedOrigin(string Value);
+
+    internal static string Origin(HttpContext context) =>
+        context.Features.Get<ValidatedOrigin>()?.Value ?? throw new InvalidOperationException("origin_not_validated");
+
     public static AccountServiceInstance Build(string root, string publicOrigin, int port = 8445,
-        IPAddress? bindAddress = null, bool allowRegistration = true, bool enableRelayData = false)
+        IPAddress? bindAddress = null, bool allowRegistration = true, bool enableRelayData = false,
+        string? alternateOrigin = null)
     {
         publicOrigin = DeviceAuthorization.NormalizeOrigin(publicOrigin);
+        var origins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { publicOrigin };
+        if (!string.IsNullOrWhiteSpace(alternateOrigin))
+            origins.Add(DeviceAuthorization.NormalizeOrigin(alternateOrigin));
         Directory.CreateDirectory(root);
         AppLogger.Initialize(Path.Combine(root, "logs"));
         // v2 storage deliberately has a separate root: old executables cannot open it as a v1 service database.
@@ -53,8 +62,9 @@ public static class AccountServiceHost
         app.UseResponseCompression();
         app.Use(async (context, next) =>
         {
-            if (!context.Request.IsHttps || !string.Equals(context.Request.Scheme + "://" + context.Request.Host, publicOrigin, StringComparison.OrdinalIgnoreCase))
+            if (!context.Request.IsHttps || !origins.TryGetValue("https://" + context.Request.Host, out var origin))
             { context.Response.StatusCode = 400; return; }
+            context.Features.Set(new ValidatedOrigin(origin));
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers.CacheControl = "no-store";
             try { await next(); }
@@ -85,8 +95,8 @@ public static class AccountServiceHost
                 await context.Response.WriteAsJsonAsync(new { error = "invalid_request" });
             }
         });
-        AccountWebPortal.Map(app, accounts, publicOrigin, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey, allowRegistration);
-        AccountIdentityApi.Map(app, accounts, publicOrigin, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey);
+        AccountWebPortal.Map(app, accounts, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey, allowRegistration);
+        AccountIdentityApi.Map(app, accounts, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey);
         app.MapGet("/", () => Results.Redirect("/account"));
         app.MapGet("/health", () => Results.Json(new { status = "ok", protocol = 2 }));
         app.MapGet("/version", IndexServiceHost.Version);
@@ -99,7 +109,7 @@ public static class AccountServiceHost
                 ? new Picer.Core.Logging.MediaReadTrace("account-proxy", traceId: mediaTraceId) : null;
             mediaTrace?.Mark("received");
             context.Response.OnCompleted(() => { mediaTrace?.Mark("response_completed", status: context.Response.StatusCode); return Task.CompletedTask; });
-            var (device, accessToken) = AccountIdentityApi.Authenticate(context, accounts, publicOrigin, spaceId);
+            var (device, accessToken) = AccountIdentityApi.Authenticate(context, accounts, spaceId);
             mediaTrace?.Mark("authenticated");
             var relative = "/" + (path ?? "");
             if (context.Request.Method == "GET" && relative == "/health")

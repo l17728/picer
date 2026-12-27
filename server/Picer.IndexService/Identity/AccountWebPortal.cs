@@ -68,10 +68,9 @@ public static partial class AccountWebPortal
         });
     }
 
-    public static void Map(WebApplication app, AccountStore store, string publicOrigin, string spkiPin, ECDsa signingKey,
+    public static void Map(WebApplication app, AccountStore store, string spkiPin, ECDsa signingKey,
         bool allowRegistration)
     {
-        publicOrigin = DeviceAuthorization.NormalizeOrigin(publicOrigin);
         app.UseAuthentication();
         app.UseRateLimiter();
         app.Use(async (context, next) =>
@@ -87,8 +86,6 @@ public static partial class AccountWebPortal
                 var limit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
                 if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = DeviceAuthorization.MaximumFileBytes;
             }
-            if (!string.Equals(context.Request.Scheme + "://" + context.Request.Host, publicOrigin, StringComparison.OrdinalIgnoreCase))
-            { context.Response.StatusCode = 400; return; }
             try
             {
                 var subject = Subject(context);
@@ -179,7 +176,7 @@ public static partial class AccountWebPortal
             return Page("我的照片空间", body.ToString());
         });
         app.MapGet("/account/service-file", (HttpContext context) => Subject(context) is null ? Results.Redirect("/account/login") :
-            Results.File(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { version = 1, serviceId = store.ServiceId, origin = publicOrigin, spkiPin }),
+            Results.File(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { version = 1, serviceId = store.ServiceId, origin = AccountServiceHost.Origin(context), spkiPin }),
                 "application/json", "Picer.picer-service"));
         app.MapGet("/account/approve", (HttpContext context, IAntiforgery antiforgery) =>
         {
@@ -206,7 +203,7 @@ public static partial class AccountWebPortal
             await antiforgery.ValidateRequestAsync(context);
             var form = await context.Request.ReadFormAsync(context.RequestAborted);
             var document = store.ApproveEnrollment(account, RequestId(form["request"].ToString()), form["space"].ToString(),
-                publicOrigin, spkiPin, signingKey, form["editing"] == "yes", form["media"] == "yes", form["analysis"] == "yes");
+                AccountServiceHost.Origin(context), spkiPin, signingKey, form["editing"] == "yes", form["media"] == "yes", form["analysis"] == "yes");
             return Results.File(DeviceAuthorization.WriteFileDocument(document), "application/json", "Picer-device.picer-auth");
         }).RequireRateLimiting("account-work");
         app.MapPost("/account/revoke", async (HttpContext context, IAntiforgery antiforgery) =>

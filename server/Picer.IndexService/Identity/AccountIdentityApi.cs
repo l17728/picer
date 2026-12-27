@@ -9,9 +9,8 @@ public sealed record SessionRefresh(string RefreshToken, string AttemptId);
 
 public static class AccountIdentityApi
 {
-    public static void Map(WebApplication app, AccountStore store, string origin, string spkiPin, ECDsa signingKey)
+    public static void Map(WebApplication app, AccountStore store, string spkiPin, ECDsa signingKey)
     {
-        origin = DeviceAuthorization.NormalizeOrigin(origin);
         var bootstrapTokens = new BootstrapTokenStore();
         app.MapPost("/api/bootstrap/login", async (HttpContext context) =>
         {
@@ -43,59 +42,59 @@ public static class AccountIdentityApi
             store.CreateEnrollment(new DeviceEnrollmentRequest(requestId, canonicalKey, request.DeviceName, request.ClientKind));
             var space = store.ListSpaces(accountId).FirstOrDefault()
                 ?? throw new UnauthorizedAccessException("account_space_missing");
-            var document = store.ApproveEnrollment(accountId, requestId, space.Id, origin, spkiPin, signingKey,
+            var document = store.ApproveEnrollment(accountId, requestId, space.Id, AccountServiceHost.Origin(context), spkiPin, signingKey,
                 allowEditing: request.ClientKind == "gui", allowMedia: request.ClientKind == "gui", allowAnalysis: request.ClientKind == "gui");
             return Results.Bytes(DeviceAuthorization.WriteFileDocument(document), "application/json");
         }).RequireRateLimiting("account-work");
 
-        app.MapGet("/identity/service", () => Results.Json(new
+        app.MapGet("/identity/service", (HttpContext context) => Results.Json(new
         {
-            version = 2, serviceId = store.ServiceId, origin, spkiPin,
+            version = 2, serviceId = store.ServiceId, origin = AccountServiceHost.Origin(context), spkiPin,
             signingKey = DeviceAuthorization.ExportPublicKey(signingKey),
-            enrollmentEndpoint = origin + "/identity/enrollments",
-            accountEndpoint = origin + "/account/login"
+            enrollmentEndpoint = AccountServiceHost.Origin(context) + "/identity/enrollments",
+            accountEndpoint = AccountServiceHost.Origin(context) + "/account/login"
         }));
         app.MapPost("/identity/enrollments", async (HttpContext context) =>
         {
             var request = await Read<DeviceEnrollmentRequest>(context);
-            var proof = Proof(context, store, origin);
+            var proof = Proof(context, store);
             if (request.PublicKey != proof.PublicKey) throw new UnauthorizedAccessException("key_mismatch");
             var id = store.CreateEnrollment(request);
-            return Results.Json(new { requestId = id, approvalUrl = origin + "/account/approve?request=" + id, expiresIn = 900 });
+            return Results.Json(new { requestId = id, approvalUrl = AccountServiceHost.Origin(context) + "/account/approve?request=" + id, expiresIn = 900 });
         }).RequireRateLimiting("enrollment-work");
         app.MapPost("/identity/redeem", async (HttpContext context) =>
         {
             var request = await Read<EnrollmentRedemption>(context);
-            var proof = Proof(context, store, origin);
+            var proof = Proof(context, store);
             return Results.Json(store.Redeem(request.RequestId, request.RedemptionCode, proof.PublicKey, request.AttemptId), DeviceAuthorization.Json);
         }).RequireRateLimiting("account-work");
         app.MapPost("/identity/refresh", async (HttpContext context) =>
         {
             var request = await Read<SessionRefresh>(context);
-            var proof = Proof(context, store, origin);
+            var proof = Proof(context, store);
             return Results.Json(store.Refresh(request.RefreshToken, proof.PublicKey, request.AttemptId), DeviceAuthorization.Json);
         }).RequireRateLimiting("account-work");
         app.MapPost("/identity/activate", (HttpContext context) =>
         {
-            var (device, _) = Authenticate(context, store, origin);
+            var (device, _) = Authenticate(context, store);
             return Results.Json(new { device.DeviceId, device.SpaceId, device.Scope });
         }).RequireRateLimiting("account-work");
     }
 
-    internal static (AuthorizedDevice Device, string AccessToken) Authenticate(HttpContext context, AccountStore store, string origin, string? space = null)
+    internal static (AuthorizedDevice Device, string AccessToken) Authenticate(HttpContext context, AccountStore store, string? space = null)
     {
         var authorization = context.Request.Headers.Authorization.ToString();
         if (!authorization.StartsWith("DPoP ", StringComparison.Ordinal) || authorization.Length > 134)
             throw new UnauthorizedAccessException("device_authorization_required");
         var access = authorization[5..];
-        var proof = Proof(context, store, origin, access);
+        var proof = Proof(context, store, access);
         return (store.Authorize(access, proof.PublicKey, space) ?? throw new UnauthorizedAccessException("device_authorization_invalid"), access);
     }
 
-    private static DeviceProof.Validated Proof(HttpContext context, AccountStore store, string origin, string? access = null)
+    private static DeviceProof.Validated Proof(HttpContext context, AccountStore store, string? access = null)
     {
         var proof = DeviceProof.Validate(context.Request.Headers["DPoP"].ToString(), context.Request.Method,
-            new Uri(origin + context.Request.PathBase + context.Request.Path), DateTimeOffset.UtcNow, access);
+            new Uri(AccountServiceHost.Origin(context) + context.Request.PathBase + context.Request.Path), DateTimeOffset.UtcNow, access);
         store.AcceptProof(proof);
         return proof;
     }

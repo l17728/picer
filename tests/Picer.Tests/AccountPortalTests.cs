@@ -12,12 +12,14 @@ namespace Picer.Tests;
 
 public sealed class AccountPortalTests
 {
-    [Fact]
-    public async Task BrowserRegistrationDeviceFileActivationAndRevocationWorkOverHttps()
+    [Theory]
+    [InlineData("https://picer.test")]
+    [InlineData("https://catown.cloud:8445")]
+    public async Task BrowserRegistrationDeviceFileActivationAndRevocationWorkOverHttps(string origin)
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-portal-" + Guid.NewGuid().ToString("N"));
-        const string origin = "https://picer.test";
-        var instance = AccountServiceHost.Build(Path.Combine(root, "service"), origin, 0);
+        const string primary = "https://picer.test";
+        var instance = AccountServiceHost.Build(Path.Combine(root, "service"), primary, 0, alternateOrigin: "https://catown.cloud:8445");
         try
         {
             var address = await IndexServiceHost.StartAsync(instance.App);
@@ -29,7 +31,10 @@ public sealed class AccountPortalTests
                     CryptographicOperations.FixedTimeEquals(cert.PublicKey.ExportSubjectPublicKeyInfo(), pin)
             };
             using var http = new HttpClient(handler) { BaseAddress = new Uri(address) };
-            http.DefaultRequestHeaders.Host = "picer.test";
+            http.DefaultRequestHeaders.Host = "catown.cloud:8446";
+            using (var rejected = await http.GetAsync("/identity/service"))
+                Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            http.DefaultRequestHeaders.Host = new Uri(origin).Authority;
             using (var versionResponse = await http.GetAsync("/version"))
             {
                 versionResponse.EnsureSuccessStatusCode();
@@ -40,6 +45,7 @@ public sealed class AccountPortalTests
             }
             var service = await http.GetFromJsonAsync<ServiceDiscovery>("/identity/service");
             Assert.NotNull(service);
+            Assert.Equal(origin, service.Origin);
             using var deviceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var requestId = Guid.NewGuid().ToString("N");
             var publicKey = DeviceAuthorization.ExportPublicKey(deviceKey);
@@ -108,6 +114,20 @@ public sealed class AccountPortalTests
                 Assert.Equal(HttpStatusCode.Redirect, revoked.StatusCode);
             using (var denied = await SignedGet(http, deviceKey, origin, "/spaces/" + space + "/health", session.AccessToken))
                 Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+            using var setupKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var setupPublicKey = DeviceAuthorization.ExportPublicKey(setupKey);
+            var setupId = Guid.NewGuid().ToString("N");
+            using var setupLogin = await http.PostAsJsonAsync("/api/bootstrap/login",
+                new Core.Gateway.BootstrapLoginRequest("example", "example-password-123!", setupPublicKey, "GUI"));
+            setupLogin.EnsureSuccessStatusCode();
+            var token = await setupLogin.Content.ReadFromJsonAsync<Core.Gateway.BootstrapLoginResponse>();
+            Assert.NotNull(token);
+            using var setupEnroll = await http.PostAsJsonAsync("/api/bootstrap/enroll",
+                new Core.Gateway.BootstrapEnrollRequest(token.BootstrapToken, setupId, setupPublicKey, "GUI", "gui"));
+            setupEnroll.EnsureSuccessStatusCode();
+            var setupFile = DeviceAuthorization.ReadFileDocument(await setupEnroll.Content.ReadAsByteArrayAsync());
+            DeviceAuthorization.ValidateFile(setupFile, origin, service.ServiceId, setupId, setupPublicKey, signing, DateTimeOffset.UtcNow);
+
             using var forgedHost = new HttpRequestMessage(HttpMethod.Get, "/account");
             forgedHost.Headers.Host = "untrusted.example";
             using var rejectedHost = await http.SendAsync(forgedHost);
