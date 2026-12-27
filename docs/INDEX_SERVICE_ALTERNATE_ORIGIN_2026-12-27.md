@@ -20,3 +20,11 @@ AccountPortalTests 分别使用主地址与备用地址，覆盖 HTTPS 服务发
 - 部署包 G:\picer\artifacts\catown-20261227\picer-index-20261227T064028348Z.zip
 - 部署包 SHA-256 为 66659dc9fe0af8357f68488dcb6ad8202fe19c05d5056f83721797987a71c7fc。
 - Debug 定向测试 AccountPortalTests 和 AccountAuthorizationTests 共 41 项通过，0 失败，0 跳过。未重新构建 GUI。本节记录打包结果，不代表已部署。
+
+## 生产部署与验证
+
+2026-12-27 部署 20261227T064028348Z。生产程序 /opt/picer-index/Picer.IndexService 的 SHA-256 与上述正式构建一致。部署器在停写期间备份 5 个数据库，回滚目录为 /opt/picer-index.backup-20261227T064028348Z。新增 /etc/systemd/system/picer-index.service.d/94-catown-20261227.conf，保留原容器参数，并传入备用地址。回退至旧程序时一并撤销该配置并重新加载 systemd。
+
+服务已启动。两个域名在服务器本机的服务发现、健康检查及版本接口均返回 200，两者的服务标识、签名公钥、证书公钥一致，证书指纹与升级前相同。直接 IP 和错误端口均返回 400。
+
+Windows 公网 .NET 8 探针验证 catown.cloud:8445 服务发现与健康检查成功。旧 sslip.io 域名在同一网络 TLS 握手中断，服务器本机指定该域名作为 SNI 可返回 200。未验证现有设备自动重连或使用真实账号登录。
