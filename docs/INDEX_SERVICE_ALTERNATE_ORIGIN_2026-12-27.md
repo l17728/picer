@@ -11,3 +11,12 @@
 ## 验收范围
 
 AccountPortalTests 分别使用主地址与备用地址，覆盖 HTTPS 服务发现、账号注册、浏览器审批、设备激活、空间读取、撤销和一键配置签发。测试使用隔离账号与临时数据库。
+
+## 正式构建
+
+- 源码提交 fa18c617d126，Release linux-x64，自包含单文件。
+- 服务程序 G:\picer\artifacts\catown-20261227\20261227T064028348Z\publish\Picer.IndexService
+- 程序 SHA-256 为 88a0c988eaa94d696a6301e9f0e111ea6dd65d7584c9b772c020f110e68536c3。
+- 部署包 G:\picer\artifacts\catown-20261227\picer-index-20261227T064028348Z.zip
+- 部署包 SHA-256 为 66659dc9fe0af8357f68488dcb6ad8202fe19c05d5056f83721797987a71c7fc。
+- Debug 定向测试 AccountPortalTests 和 AccountAuthorizationTests 共 41 项通过，0 失败，0 跳过。未重新构建 GUI。本节记录打包结果，不代表已部署。
