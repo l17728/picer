@@ -1,5 +1,9 @@
 ﻿# 当前能力与验证状态
 
+## 2026-12-28 新电脑实机验证
+
+Windows [v1.6.7](RELEASE_1_6_7_2026-12-18.md) 配合生产 IndexService `fa18c61`，使用 `https://catown.cloud:8445` 成功登录并激活新设备。未重新发布 GUI。旧地址仍被服务端接受，公网可达性受网络环境影响。见[新电脑登录与排障](LOCAL_ACCOUNT_REMOTE_GUI_GUIDE.md)和[双域名部署与实机验证](INDEX_SERVICE_ALTERNATE_ORIGIN_2026-12-27.md)。
+
 ## 2026-12-18 正式运行基线
 
 - Windows x64 正式 GUI 和 Linux x64 生产 IndexService 均已切换至 `dc4497a`。人物页、图库及视频人物选择使用实时读取。共用的精确副本规则覆盖复核列表，已命名和不分类从实际有标注的副本中选择展示代表。待处理汇总使用列表的筛选结果。[副本复核](FACE_SOURCE_REVIEW_2026-12-18.md) · [队列计数与生产验收](FACE_QUEUE_COUNT_2026-12-18.md)

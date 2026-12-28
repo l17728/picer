@@ -2,7 +2,7 @@
 
 文档按源码现状、使用说明和历史证据阅读。以[当前能力与验证状态](CURRENT_CAPABILITIES_2026-10-09.md)判断哪些功能已经实现、验证或部署；历史报告中的“当前”“未完成”和旧测试数量仅指报告编写时。
 
-当前阶段：schema91/元数据协议14的双向同步及全空间巡检已实现，v1.6.3已完成发行验收。代码、CI、生产部署和安装器分别记录，见[交付状态](SYNC_DELIVERY_STATUS_2026-10-26.md)、[发布记录](RELEASE_1_6_3_2026-10-27.md)及[部署记录](DEPLOYMENT_V1_6_3_2026-10-27.md)。四项真实质量/硬件验收继续暂停。新用户从[逐按钮登录指南](LOCAL_ACCOUNT_REMOTE_GUI_GUIDE.md)和[安装指南](RELEASE_GUIDE.md)开始。
+新用户请先看[安装指南](RELEASE_GUIDE.md)和[新电脑登录与排障](LOCAL_ACCOUNT_REMOTE_GUI_GUIDE.md)。Windows 客户端见 [v1.6.7 发布记录](RELEASE_1_6_7_2026-12-18.md)。生产 IndexService 的版本和 12 月 28 日登录结果见[双域名部署与实机验证](INDEX_SERVICE_ALTERNATE_ORIGIN_2026-12-27.md)。四项真实质量与硬件验收仍暂停。
 
 ## 当前说明
 
@@ -23,7 +23,7 @@
 ## 账户系统设计与当前开发
 
 - [账号、空间与设备授权设计](ACCOUNT_SPACE_DEVICE_AUTH_SDD_2026-10-12.md)：方案与专家评审基线；账号门户、多租户空间与逐设备授权已经启用。
-- 本轮交付版本为 v1.6.3/schema91；发布与生产部署分别记录，Release 完成不表示生产服务已自动替换。
+- [一键配置设计](ONE_CLICK_SERVICE_BOOTSTRAP_SDD_2026-11-14.md)与[实现记录](ONE_CLICK_SERVICE_BOOTSTRAP_IMPLEMENTATION_2026-11-14.md)列出设计目标及实际交付差异。
 - [账号、空间与设备授权实现记录](ACCOUNT_SPACE_DEVICE_AUTH_IMPLEMENTATION_2026-10-13.md)：记录候选实现范围、已验证项及发布门禁。
 
 - [跨电脑接入建议方案](ACCOUNT_SPACE_DEVICE_AUTH_PROPOSAL_2026-10-12.md)：登录、照片空间、设备授权与产品流程。

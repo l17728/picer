@@ -30,10 +30,12 @@
   ```
   域名、SNI 与证书保持不变，仅把这一次连接解析到备用 IP（需 Git ≥ 2.37，本机 2.56）。推送失败时先用直连重试 2～3 次，仍失败再走备用地址；备用路线的推送也可能偶发被重置（2026-11-24 实测：只读 `ls-remote` 稳定，推送两次被重置后由直连成功），两条路线**交替重试**即可，不要因此改配置。
 
-## 生产环境拓扑（2026-11-24 实测核对）
+## 生产环境拓扑（2026-12-28 更新索引服务）
 
-- **IndexService 在云服务器 `47.103.99.229`**（`https://47-103-99-229.sslip.io:8445`），不在本机。本机 `~/.ssh/id_ed25519` 可免密登录 `root@47.103.99.229`。
+- **IndexService 在云服务器 `47.103.99.229`**，客户端推荐 `https://catown.cloud:8445`。本机 `~/.ssh/id_ed25519` 可免密登录 `root@47.103.99.229`。
 - 该服务**跑在 Docker 容器里**：systemd 单元 `picer-index.service` 的 `ExecStart` 是 `docker run … ubuntu:24.04 /opt/picer-index/Picer.IndexService`（主机 glibc 2.32 低于自带原生库要求的 2.34，所以必须进容器）。安装目录 `/opt/picer-index`，数据根 `/var/lib/picer-index`（账号库在其下 `accounts-v2/spaces/<空间ID>/`），服务级模型端点配置 `/var/lib/picer-index/service-config.json`，应用日志 `/var/lib/picer-index/logs/`。
+- 生产 IndexService 源码 `fa18c61`，部署号 `20261227T064028348Z`。保留原主地址和容器变量 `PICER_INDEX_ALTERNATE_ORIGIN=https://catown.cloud:8445`。更新 systemd 的 Docker 启动命令时核对两个地址。见[双域名部署与实机验证](INDEX_SERVICE_ALTERNATE_ORIGIN_2026-12-27.md)。
+- 排障时先按时间核对请求阶段。服务发现返回 400 先查地址，登录与注册成功后兑换返回 400 先核对时钟，再检查设备证明。禁止记录凭据和认证头。
 - 部署命令（安装脚本已支持容器化单元，自带备份与失败自动回滚）：
   ```powershell
   $env:PATH = "C:\Users\a\.dotnet;" + $env:PATH   # PATH 上的 dotnet 没有 SDK
