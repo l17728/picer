@@ -20,3 +20,11 @@
 
 - Windows x64 GUI（沿用上一正式 GUI 的 runtime 目录） G:\picer\artifacts\diagnose1229\gui\Picer.App.exe，SHA-256 E8F24D19ABCBCBABA3C6A6A0CAD65AC868582DC13B07EFDEDA878E325334900C。
 - Windows x64 驻留代理 G:\picer\artifacts\diagnose1229\agent\Picer.MediaAgent.exe，SHA-256 EE3AF750B36E9C82359A10DED0882CBEBDFD47531F06753A64A59560B1075F6E。
+
+## 生产部署与验收
+
+功能源码提交 47582a6。Windows Release 在该提交前用同一工作树构建。GUI 启动 PID 13788，确认路径和窗口响应，开始菜单已切换。旧快捷方式位于 G:\picer\artifacts\diagnose1229\previous-gui.lnk。新电脑可用在线版压缩包 G:\picer\artifacts\diagnose1229\Picer-GUI-win-x64-47582a6.zip，SHA-256 2F5E0E0D58BE52030DF3695B501298611D39CFF7728FACCBAAB53F0951B47235，不含离线组件。没有远程替换新电脑的 GUI。
+
+Linux x64 Release 提交 47582a6，路径 G:\picer\artifacts\diagnose1229\server\20261229T113310012Z\publish\Picer.IndexService，SHA-256 fa8cbda78207dadb3b36150d555ecc9fd0bba6320a6619f23b120b5e27a04633。首次空间不足，12 月 22 日两份旧备份已在 /opt 压缩、逐文件对比并生成校验文件。重新通过 5 个数据库的预检、停写备份和升级验证。回滚目录 /opt/picer-index.backup-20261229T113310012Z。重启后代理和中继自动重连，17 张均再次返回 JPEG，已授权客户端提交全零计数合成报告，运维脚本按回执拉回并验证成功。
+
+Debug 测试构建零警告。账号、媒体代理、中继和缩略图筛选回归 24/25 通过，普通中继集成测试两次在不同阶段达到 90 秒上限。使用仓库自带 PICER_RELAY_LARGE_CATALOG_TEST=1 单独复跑同一测试，包含一万张照片及更长时间上限，通过。未运行完整测试集。未在新电脑直接观察照片详情和缩略图绘制。
