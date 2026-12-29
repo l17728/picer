@@ -201,7 +201,7 @@ public sealed class SceneGroupDescriptionService(PicerDatabase database, CloudVi
         using var command = database.Command("""
             SELECT fingerprint,directory_path,start_utc,end_utc,image_ids_json,
                    scene_name,summary,search_terms_json,provider,model_version,prompt_version,state
-            FROM scene_group_descriptions WHERE state='accepted' AND provider<>$layout
+            FROM scene_group_descriptions WHERE state='accepted' AND provider<>$layout ORDER BY reviewed_utc DESC, fingerprint
             """);
         command.Parameters.AddWithValue("$layout", LayoutProvider);
         using var reader = command.ExecuteReader();
@@ -210,11 +210,11 @@ public sealed class SceneGroupDescriptionService(PicerDatabase database, CloudVi
         {
             if (!DateTime.TryParse(reader.GetString(2), null, System.Globalization.DateTimeStyles.RoundtripKind, out var start) ||
                 !DateTime.TryParse(reader.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind, out var end)) continue;
-            var count = 0;
-            try { count = JsonSerializer.Deserialize<long[]>(reader.GetString(4))?.Length ?? 0; } catch (JsonException) { }
+            long[] ids = [];
+            try { ids = JsonSerializer.Deserialize<long[]>(reader.GetString(4)) ?? []; } catch (JsonException) { }
             var description = new SceneGroupDescription(reader.GetString(0), reader.GetString(5), reader.GetString(6),
                 JsonSerializer.Deserialize<string[]>(reader.GetString(7)) ?? [], reader.GetString(8), reader.GetString(9), reader.GetString(10), reader.GetString(11));
-            entries.Add(new(reader.GetString(1), start, end, count, description));
+            entries.Add(new(reader.GetString(1), start, end, ids.Length, description, ids));
         }
         return new(entries);
     }

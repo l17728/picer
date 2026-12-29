@@ -10,6 +10,49 @@ public sealed class SceneGroupDescriptionTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"picer-scene-group-{Guid.NewGuid():N}");
     private readonly PicerDatabase _db;
 
+    [Fact]
+    public void MirrorRestoresMovedScenesWithoutLayoutOrPhotoAnalyses()
+    {
+        var source = _db.AddSource(_root);
+        var start = new DateTime(2026, 8, 29, 8, 0, 0, DateTimeKind.Utc);
+        var images = Enumerable.Range(0, 5).Select(i => _db.UpsertImage(new ImageRecord
+        {
+            SourceId = source.Id, Path = Path.Combine(_root, $"{i}.jpg"), FileSize = 1,
+            ModifiedUtc = start.AddMinutes(i), TakenUtc = start.AddMinutes(i),
+            IndexedUtc = start, Status = ImageStatus.Active
+        })).ToArray();
+        var service = new SceneGroupDescriptionService(_db, new CloudVisionRepository(_db));
+        foreach (var offset in new[] { 0, 2 })
+        {
+            var plan = service.BuildPlan(Path.Combine(_root, "before"), images[offset..(offset + 2)]);
+            service.SaveAccepted(plan, new(plan.Fingerprint, $"标题{offset}", $"正文{offset}", [],
+                "test", "v1", "test", "accepted"));
+        }
+        var input = new SceneTimeClusterService(_db).Capture(images);
+        var groups = SceneTimeClusterService.BuildMirror(input, [], _root);
+        Assert.Equal(["标题0", "标题2", "未分类场景"], groups.Select(c => c.SceneName));
+        Assert.Equal("正文2", groups[1].Accepted!.Summary);
+        Assert.Equal(images.Select(i => i.Id), groups.SelectMany(c => c.ImageIds));
+        var partial = SceneTimeClusterService.BuildMirror(input with { Images = images[1..] }, [], _root);
+        Assert.DoesNotContain(partial, c => c.SceneName == "标题0");
+        var layout = new SceneTimeCluster(start, start.AddMinutes(1), "过期标题", groups[0].ImageIds);
+        var updated = SceneTimeClusterService.BuildMirror(input, [layout], _root);
+        Assert.Equal("标题0", updated[0].SceneName);
+        Assert.Equal(images.Select(i => i.Id), updated.SelectMany(c => c.ImageIds));
+    }
+
+    [Fact]
+    public void MirrorUsesNewestLegacyTitleOnceAndRequiresMatchingBounds()
+    {
+        var start = DateTime.UtcNow;
+        var image = new ImageRecord { Id = 42, Path = Path.Combine(_root, "a.jpg"), TakenUtc = start, ModifiedUtc = start };
+        SceneDescriptionEntry Entry(string title, DateTime time) => new(_root, time, time, 1,
+            new(title, title, "摘要", [], "test", "test", "test", "accepted"), [42]);
+        var lookup = new SceneDescriptionLookup([Entry("错误", start.AddDays(-1)), Entry("新标题", start), Entry("旧标题", start)]);
+        var groups = SceneTimeClusterService.BuildMirror(new([image], new Dictionary<long, string>(), lookup), [], _root.Replace('\\', '/'));
+        Assert.Equal("新标题", Assert.Single(groups).SceneName);
+    }
+
     public SceneGroupDescriptionTests()
     {
         Directory.CreateDirectory(_root);

@@ -491,7 +491,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     .Where(image => image is { Status: ImageStatus.Active }).Cast<ImageRecord>().ToArray();
                 if (images.Length == 0) return $"场景：{node.SceneName}　没有可用照片记录";
                 var service = new SceneGroupDescriptionService(reader, new CloudVisionRepository(reader));
-                var accepted = service.GetAccepted(SceneGroupDescriptionService.CreateFingerprint(images))
+                var accepted = node.SceneDescription is { } saved ? service.GetAccepted(saved.Fingerprint)
+                    : service.GetAccepted(SceneGroupDescriptionService.CreateFingerprint(images))
                     ?? service.GetAcceptedForGroup(node.FullPath, images);
                 if (accepted is not null) return $"场景：{accepted.SceneName}　摘要：{accepted.Summary}";
                 var descriptions = new CloudVisionRepository(reader).GetLatestCompleted(images.Select(image => image.Id)).Values.Select(value => value.Result.Summary)
@@ -2161,10 +2162,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     : Array.Empty<SceneTimeCluster>();
                 return (Layout: layout, Input: new SceneTimeClusterService(reader).Capture(images));
             });
-            var clusters = input.Layout.Count > 0 ? input.Layout : await Task.Run(() => SceneTimeClusterService.Build(input.Input));
+            var clusters = await Task.Run(() => _services.ServiceMode
+                ? SceneTimeClusterService.BuildMirror(input.Input, input.Layout, node.FullPath)
+                : SceneTimeClusterService.Build(input.Input));
             AppLogger.Info($"Scene anchors loaded: path={node.FullPath}; model={(_services.ServiceMode ? "remote-mirror" : "local")}; recursive={recursive}; clusters={clusters.Count}; images={clusters.Sum(cluster => cluster.ImageIds.Count)}");
             foreach(var anchor in node.Children.Where(child=>child.IsSceneAnchor).ToList())node.Children.Remove(anchor);
-            foreach(var cluster in clusters)node.Children.Add(new DirectoryNodeViewModel{Name=cluster.DisplayName,FullPath=node.FullPath,Icon="⚓",ImageCount=cluster.ImageIds.Count,IsSceneAnchor=true,SceneName=cluster.SceneName,AnchorImageIds=cluster.ImageIds});
+            foreach(var cluster in clusters)node.Children.Add(new DirectoryNodeViewModel{Name=cluster.DisplayName,FullPath=node.FullPath,Icon="⚓",ImageCount=cluster.ImageIds.Count,IsSceneAnchor=true,SceneName=cluster.SceneName,SceneStart=cluster.StartUtc,SceneDescription=cluster.Accepted,AnchorImageIds=cluster.ImageIds});
             node.SceneAnchorsLoaded=true;
             node.IsExpanded=true;
             StatusText = clusters.Count == 0 ? $"{node.Name} 没有可分类的照片" : $"{node.Name} 已生成 {clusters.Count} 个场景";
@@ -2305,7 +2308,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var accepted = await UiWork.ReadSnapshotAsync("Scene.EditDescription", _db, reader =>
         {
             var descriptions = new SceneGroupDescriptionService(reader, new CloudVisionRepository(reader));
-            return descriptions.GetAccepted(plan.Fingerprint) ?? descriptions.GetAcceptedForGroup(node.FullPath, images);
+            return node.SceneDescription is { } saved ? descriptions.GetAccepted(saved.Fingerprint)
+                : descriptions.GetAccepted(plan.Fingerprint) ?? descriptions.GetAcceptedForGroup(node.FullPath, images);
         });
         var window = new EditSceneDescriptionWindow(accepted?.SceneName ?? node.SceneName, accepted?.Summary ?? "")
         {
@@ -3035,6 +3039,10 @@ public partial class DirectoryNodeViewModel : ObservableObject
     public bool IsPendingLocation { get; set; }
     internal List<long> MutableAnchorImageIds { get; } = [];
     public string SceneName { get; set; } = "";
+    public DateTime? SceneStart { get; init; }
+    public SceneGroupDescription? SceneDescription { get; init; }
+    public string TreeLabel => IsSceneAnchor && SceneStart is { } start ? $"{SceneName}\n{start.ToLocalTime():yyyy-MM-dd HH:mm}" : Name;
+    public string TreeTip => SceneDescription is { } scene ? $"{Name}\n{scene.Summary}" : Name;
     public bool SceneAnchorsLoaded { get; set; }
     [ObservableProperty][NotifyPropertyChangedFor(nameof(ClassificationModeLabel))] private bool _classificationIncludesDescendants;
     public string ClassificationModeLabel => ClassificationIncludesDescendants ? "（含子目录）" : "";

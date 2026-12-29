@@ -5,6 +5,7 @@ namespace Picer.Core.Vision;
 /// <summary>Materialized accepted descriptions for grouping outside database transactions.</summary>
 public sealed class SceneDescriptionLookup(IReadOnlyList<SceneDescriptionEntry> entries)
 {
+    internal IReadOnlyList<SceneDescriptionEntry> Entries => entries;
     private readonly Dictionary<string, SceneGroupDescription> _byFingerprint = entries
         .ToDictionary(entry => entry.Description.Fingerprint, entry => entry.Description);
 
@@ -37,4 +38,4 @@ public sealed class SceneDescriptionLookup(IReadOnlyList<SceneDescriptionEntry> 
 }
 
 public sealed record SceneDescriptionEntry(string DirectoryPath, DateTime StartUtc, DateTime EndUtc,
-    int ImageCount, SceneGroupDescription Description);
+    int ImageCount, SceneGroupDescription Description, long[]? ImageIds = null);

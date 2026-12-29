@@ -6,6 +6,7 @@ namespace Picer.Core.Vision;
 
 public sealed record SceneTimeCluster(DateTime StartUtc, DateTime EndUtc, string SceneName, IReadOnlyList<long> ImageIds)
 {
+    public SceneGroupDescription? Accepted { get; init; }
     public string DisplayName => $"{StartUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {SceneName}";
 }
 
@@ -89,6 +90,44 @@ public sealed class SceneTimeClusterService(PicerDatabase database)
             if (sceneGroup.Count > 0) result.Add(CreateWithAccepted(sceneGroup, sceneName!, descriptions));
         }
         return result;
+    }
+
+    // A mirror may have accepted descriptions but no layout or per-photo model results.
+    public static IReadOnlyList<SceneTimeCluster> BuildMirror(SceneTimeClusterInput input,
+        IReadOnlyList<SceneTimeCluster> layout, string directory)
+    {
+        var images = input.Images.ToDictionary(i => i.Id);
+        var claimed = new HashSet<long>();
+        var restored = new List<SceneTimeCluster>();
+        foreach (var entry in input.Descriptions.Entries)
+        {
+            if (entry.ImageIds is not { Length: > 0 } ids ||
+                ids.Any(id => claimed.Contains(id) || !images.ContainsKey(id)) ||
+                ids.Distinct().Count() != ids.Length) continue;
+            var members = ids.Select(id => images[id]).OrderBy(EffectiveTime).ThenBy(i => i.Id).ToArray();
+            // Earlier mirrors sometimes reissued the fingerprint. Require the same
+            // directory and both time bounds in addition to the complete ID set.
+            if (SceneGroupDescriptionService.CreateFingerprint(members) != entry.Description.Fingerprint &&
+                (!string.Equals(entry.DirectoryPath.Replace('\\', '/').TrimEnd('/'),
+                    directory.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase) ||
+                 EffectiveTime(members[0]) != entry.StartUtc || EffectiveTime(members[^1]) != entry.EndUtc)) continue;
+            var memberIds = ids.ToHashSet();
+            if (layout.Count > 0 && !layout.Any(c => c.ImageIds.Count == ids.Length && memberIds.SetEquals(c.ImageIds)))
+                continue;
+            restored.Add(Create(members, entry.Description.SceneName) with { Accepted = entry.Description });
+            claimed.UnionWith(ids);
+        }
+        if (restored.Count == 0 && layout.Count == 0) return Build(input);
+        foreach (var cluster in layout)
+        {
+            if (cluster.ImageIds.Any(claimed.Contains)) continue;
+            restored.Add(cluster);
+            claimed.UnionWith(cluster.ImageIds);
+        }
+        var remaining = input.Images.Where(i => !claimed.Contains(i.Id)).ToArray();
+        // Avoid reusing an overlapping description on an unrelated leftover group.
+        restored.AddRange(Build(input with { Images = remaining, Descriptions = new SceneDescriptionLookup([]) }));
+        return restored.OrderBy(c => c.StartUtc).ThenBy(c => c.ImageIds[0]).ToArray();
     }
 
     private static SceneTimeCluster Create(IReadOnlyList<ImageRecord> images, string sceneName) =>
