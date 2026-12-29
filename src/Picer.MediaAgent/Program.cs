@@ -38,8 +38,12 @@ internal static class Program
     private static void Main(string[] args)
     {
         var relaySource = args is ["--relay-source", _, _];
-        if (args.Length != 0 && !relaySource) { Environment.ExitCode = 2; return; }
+        var combined = args is ["--with-relay-source", _, _];
+        if (args.Length != 0 && !relaySource && !combined) { Environment.ExitCode = 2; return; }
         using var mutex = new Mutex(true, relaySource ? SingleInstanceMutexName + ".RelaySource" : SingleInstanceMutexName, out var acquired);
+        if (!acquired) return;
+        // Cooperate with older standalone relay processes during upgrades.
+        using var relayMutex = combined ? new Mutex(true, SingleInstanceMutexName + ".RelaySource", out acquired) : null;
         if (!acquired) return;
         Picer.Core.Logging.AppLogger.Initialize(Path.Combine(Path.GetTempPath(), relaySource ? "picer-relay-source-diagnostics" : "picer-media-agent-diagnostics"));
         MediaAgentSettings? relaySettings = null;
@@ -55,6 +59,8 @@ internal static class Program
         }
         ApplicationConfiguration.Initialize();
         using var agent = new AgentApplication(relaySettings);
+        using var local = combined ? new LocalMediaConnection(args[1], args[2]) : null;
+        if (local is not null) agent.AttachLocal(local);
         Application.Run();
     }
 }
@@ -99,6 +105,15 @@ internal sealed partial class AgentApplication : IDisposable
     private sealed record VideoFaceModelAttempt(string ModelVersion, List<object> Faces, int FrameCount,
         int FailedFrames, bool Unsupported, bool Fatal = false);
 
+    internal string ConnectionState => _connectionState;
+    internal void AttachLocal(LocalMediaConnection local)
+    {
+        _icon.ContextMenuStrip!.Items.Insert(1, new ToolStripMenuItem("查看本地只读连接", null,
+            (_, _) => MessageBox.Show(local.Status, "本地只读连接")));
+        SettingsChanged += local.Refresh;
+    }
+    private event Action? SettingsChanged;
+
     public AgentApplication(MediaAgentSettings? relaySettings = null)
     {
         _readOnlyMedia = relaySettings is not null;
@@ -123,6 +138,7 @@ internal sealed partial class AgentApplication : IDisposable
         startup.Tick += async (_, _) =>
         {
             startup.Stop(); startup.Dispose();
+            if (_disposed) return;
             if (_settings is null) await ConfigureAsync(); else await ReconnectAsync();
         };
         startup.Start();
@@ -154,6 +170,7 @@ internal sealed partial class AgentApplication : IDisposable
             _stop.Dispose();
             _stop = new CancellationTokenSource();
             _settings = replacement ?? _settings;
+            if (replacement is not null) SettingsChanged?.Invoke();
             _roots = _settings!.Roots;
             _runtimeConfig.Clear();
             var token = _stop.Token;

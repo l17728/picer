@@ -105,6 +105,21 @@ public sealed class AccountPortalTests
                 Assert.Equal(HttpStatusCode.OK, activation.StatusCode);
             using (var read = await SignedGet(http, deviceKey, origin, "/spaces/" + space + "/api/gateway/v1/images", session.AccessToken))
                 Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+            var endpoint = "/spaces/" + space + "/api/diagnostics/v1/gui";
+            var report = new GuiDiagnostic(new Version(1, 6, 7), 95, true, 10, 2, 3, 4, 5, 6, 7, 1,
+                [new ThumbnailFailure(Guid.NewGuid(), 8148, 503, 7510)]);
+            using (var upload = await SignedPost(http, deviceKey, origin, endpoint, report, session.AccessToken))
+            {
+                Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+                var id = await upload.Content.ReadFromJsonAsync<string>();
+                Assert.True(Guid.TryParseExact(id, "N", out _));
+                var saved = Assert.Single(Directory.GetFiles(Path.Combine(root, "service", "gui-diagnostics"), "*-" + id + ".json"));
+                var json = await File.ReadAllTextAsync(saved);
+                Assert.Contains("8148", json);
+                Assert.DoesNotContain(session.AccessToken, json);
+            }
+            using (var invalid = await SignedPost(http, deviceKey, origin, endpoint, new { path = "private" }, session.AccessToken))
+                Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             using (var crossSpace = await SignedGet(http, deviceKey, origin, "/spaces/" + Guid.NewGuid().ToString("N") + "/api/gateway/v1/images", session.AccessToken))
                 Assert.Equal(HttpStatusCode.Unauthorized, crossSpace.StatusCode);
             using (var administrative = await SignedGet(http, deviceKey, origin, "/spaces/" + space + "/api/service/v1/config", session.AccessToken))

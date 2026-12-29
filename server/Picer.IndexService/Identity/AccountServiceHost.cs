@@ -97,6 +97,7 @@ public static class AccountServiceHost
         });
         AccountWebPortal.Map(app, accounts, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey, allowRegistration);
         AccountIdentityApi.Map(app, accounts, Convert.ToBase64String(ServiceSecurity.ComputeSpkiPin(certificate)), signingKey);
+        var inbox = new GuiDiagnosticInbox(Path.Combine(root, "gui-diagnostics"));
         app.MapGet("/", () => Results.Redirect("/account"));
         app.MapGet("/health", () => Results.Json(new { status = "ok", protocol = 2 }));
         app.MapGet("/version", IndexServiceHost.Version);
@@ -116,6 +117,11 @@ public static class AccountServiceHost
                 return device.Allows("index.read") ? Results.Json(new { status = "ok", protocol = 2, descriptionDelta = 1 }) : Results.StatusCode(403);
             using var admission = app.Services.GetRequiredService<SpaceRequestAdmission>().TryEnter(device, relative);
             if (admission is null) { context.Response.Headers.RetryAfter = "2"; return Results.StatusCode(429); }
+            if (context.Request.Method == "POST" && relative == "/api/diagnostics/v1/gui")
+            {
+                if (device.Kind != "gui" || !device.Allows("index.read")) return Results.StatusCode(403);
+                return await inbox.ReceiveAsync(context, spaceId, device.DeviceId);
+            }
             const string snapshotPrefix = "/api/sync/v2/read-snapshots/";
             const string sessionPrefix = "/api/index/v1/sessions/";
             if (context.Request.Method == "GET" && relative == "/api/index/v1/invitations")

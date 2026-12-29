@@ -1016,7 +1016,14 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
                 var image = await handlers.GetAsync(id, cancellationToken);
                 if (image is not null)
                 {
-                    var bytes = await handlers.AgentPhotoPreview(image, agentId, 256, cancellationToken);
+                    byte[] bytes;
+                    try { bytes = await handlers.AgentPhotoPreview(image, agentId, 256, cancellationToken); }
+                    catch (Exception ex) when ((ex is IOException or InvalidOperationException) && ex.Message == "media_agent_offline")
+                    {
+                        trace.Mark("media_agent_offline", status: 503);
+                        context.Response.Headers.RetryAfter = "60";
+                        return Results.Json(new { error = "media_agent_offline" }, statusCode: 503);
+                    }
                     stream = new MemoryStream(bytes, writable: false);
                     trace.Mark("preview_ready", bytes.Length);
                 }

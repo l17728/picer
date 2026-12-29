@@ -76,6 +76,7 @@ public static partial class AppServices
     public static string? ServiceAddress { get; private set; }
     public static bool ContinuousSyncEnabled { get; private set; } = true;
     private static DeviceAccountClient? AccountClient { get; set; }
+    internal static System.Net.Http.HttpClient? OpenDiagnosticClient() => AccountClient?.CreateSpaceClient();
     public static string RemoteDataRoot { get; private set; } = AppPaths.DataRoot;
     public static PicerDatabase Db { get; private set; } = null!;
     public static IStorageProvider Storage { get; private set; } = null!;

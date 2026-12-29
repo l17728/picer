@@ -85,7 +85,7 @@ internal sealed partial class AgentConnectionRegistry
                 .Take(2).ToArray();
             if (eligible.Length == 1) session = eligible[0];
         }
-        trace.Mark("agent_ready");
+        trace.Mark(session is null ? "agent_offline" : "agent_ready");
         if (session is null || !session.Capabilities.Contains(MediaWire.Capability)) return null;
         if (previewSize == 1280 && !session.Capabilities.Contains(MediaWire.AnalysisInputCapability)) return null;
         var slots = keyframe ? _keyframeSlots : previewSize == 1280 ? _analysisSlots : previewSize > 0 ? _previewSlots : _mediaSlots;
