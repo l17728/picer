@@ -6,3 +6,7 @@
 
 Debug 警告视为错误构建成功，场景分组、快照、标题恢复、旧记录与缺失成员等 11 项通过。未在新电脑直接验收。
 Windows x64 Release 为 G:\picer\artifacts\diagnose1229\scene-gui\Picer.App.exe，SHA-256 74B084A0E1D267F23B4AF681727829F8E96432F96A7B15575D155F940293CCD9。Picer.Core.dll SHA-256 0864D18166670402CB69DF1AB610806320FF71B1A73CE1324B2ADB92042812CB。
+
+源码提交 20d47b6。开发机使用上一正式版的运行组件，启动 PID 20216，已核对进程路径和窗口响应，开始菜单已切换。上一版快捷方式备份为 G:\picer\artifacts\diagnose1229\before-scene.lnk。
+
+[在线版下载](https://catown.cloud/picer/Picer-GUI-win-x64-scene-20261229.zip) 对应 G:\picer\artifacts\diagnose1229\Picer-GUI-win-x64-scene-20261229.zip。公网回下载 HTTP 200，共 154111357 字节，SHA-256 为 06f0e40a4cd3b96ff09d1deb6b59ec4aeae7070fbb92f003ea6c0aa8afc4b039，与本地一致。在线版不含离线模型。
