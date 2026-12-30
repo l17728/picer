@@ -180,7 +180,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 using var db = _database.OpenReadOnlyConnection();
                 var pending = db.GetFaceClassificationQueueCounts().Pending;
                 var audit = db.ReadFaceOperationAudit();
-                return pending == 0 && audit.History == 0 ? "" : $"分类操作待提交 {pending} 条 · {audit.Summary}";
+                return pending == 0 && audit.History == 0 && audit.ArchivedDuplicates == 0 ? "" : $"分类操作待提交 {pending} 条 · {audit.Summary}";
             }, token);
             if (!token.IsCancellationRequested && generation == Volatile.Read(ref _historyGeneration))
                 ClassificationHistory = text;

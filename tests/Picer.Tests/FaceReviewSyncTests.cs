@@ -28,6 +28,36 @@ public sealed class FaceReviewSyncTests : IDisposable
     }
 
     [Fact]
+    public void ArchiveRequiresExactSuccessfulReviewAndBothCurrentServerWinners()
+    {
+        using var db = Open("archive.db");
+        var people = new PeopleService(db);
+        var owner = people.Create("甲").Id;
+        var suggestion = people.Create("乙").Id;
+        people.ConfirmFace(1, owner);
+        db.SaveMirrorCheckpoint(new("test", 1, 1));
+        var request = new FaceClassificationChange([1], "resolve_conflict", owner, owner, suggestion);
+        var payload = System.Text.Json.JsonSerializer.Serialize(request, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        people.RecordAssignmentConflicts([(1, owner, suggestion)], null);
+        people.ApplyClassificationChange(request);
+        var accepted = db.AcceptMetadataEdits(db.GetPendingMetadataEdits().Where(e => e.Kind is "face-state" or "face-rejection").ToArray());
+        db.EnqueueFaceClassification("first", "test", "classify", payload);
+        db.CompleteFaceClassification("first", null, false, 1);
+        db.EnqueueFaceClassification("retry", "test", "classify", payload);
+        db.MarkFaceClassificationAttempted("retry");
+        db.CompleteFaceClassification("retry", null, true);
+        Assert.Equal(0, db.ArchiveDuplicateFaceReviews(accepted));
+        db.RecordFaceClassificationReceipt("first", "test", new(1, null, accepted));
+        Assert.Equal(0, db.ArchiveDuplicateFaceReviews(accepted.Where(e => e.Kind == "face-state").ToArray()));
+        Assert.Equal(1, db.ArchiveDuplicateFaceReviews(accepted));
+        Assert.Equal(0, db.ArchiveDuplicateFaceReviews(accepted));
+        Assert.Equal("saved", db.GetFaceClassificationState("first"));
+        Assert.Equal("archived-duplicate", db.GetFaceClassificationState("retry"));
+        Assert.Equal(1, db.ReadFaceOperationAudit().ArchivedDuplicates);
+        Assert.Equal(0, db.ReadFaceOperationAudit().History);
+    }
+
+    [Fact]
     public void RestartAndOldSnapshot_RestorePreviouslyLostIgnoreFromJournal()
     {
         using (var db = Open("local.db"))

@@ -279,6 +279,13 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
                     else changed.Add(item);
                 }
                 await MergeMetadataAsync(independent, changed, cancellationToken).ConfigureAwait(false);
+                if (incoming.Any(item => item.Kind == "face-rejection"))
+                {
+                    var archived = 0;
+                    await WriteDatabaseAsync(() => archived = independent.ArchiveDuplicateFaceReviews(incoming),
+                        cancellationToken).ConfigureAwait(false);
+                    if (archived > 0) Picer.Core.Logging.AppLogger.Info($"Mirror duplicate face reviews archived={archived}");
+                }
                 _confirmedReviews = new(checkpoint.Epoch, confirmed);
                 Picer.Core.Logging.AppLogger.Info($"Mirror metadata received={incoming.Length}; unchangedFaces={confirmed.Count}; merge={changed.Count}");
             }

@@ -7,8 +7,10 @@ namespace Picer.Core.Data;
 
 public sealed record FaceOperationAudit(int History, int Matched, int MissingRejection)
 {
+    public int ArchivedDuplicates { get; init; }
     public string Summary => $"历史分类操作（全部模型）复核记录 {History} 条" +
-        (Matched == 0 ? "" : $"，其中归属已核实 {Matched} 条（缺少拒绝记录 {MissingRejection} 条）");
+        (Matched == 0 ? "" : $"，其中归属已核实 {Matched} 条（缺少拒绝记录 {MissingRejection} 条）") +
+        (ArchivedDuplicates == 0 ? "" : $"，重复操作已归档 {ArchivedDuplicates} 条");
 }
 
 public sealed partial class PicerDatabase
@@ -298,12 +300,82 @@ public sealed partial class PicerDatabase
             )
             SELECT count(*),count(*) FILTER (WHERE matched=1),
                 count(*) FILTER (WHERE matched=1 AND NOT EXISTS (
-                    SELECT 1 FROM face_person_rejections x WHERE x.face_id=matches.face AND x.person_id=matches.suggestion))
+                    SELECT 1 FROM face_person_rejections x WHERE x.face_id=matches.face AND x.person_id=matches.suggestion)),
+                (SELECT count(*) FROM face_classification_outbox WHERE state='archived-duplicate')
             FROM matches
             """);
         using var row = command.ExecuteReader();
         row.Read();
-        return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2));
+        return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2)) { ArchivedDuplicates = row.GetInt32(3) };
+    }
+
+    // Only retire a duplicate after the original success receipt, current
+    // assignment and both server winners agree in the same mirror epoch.
+    public int ArchiveDuplicateFaceReviews(IReadOnlyList<MetadataEdit> winners)
+    {
+        using var probe = Command("SELECT 1 FROM face_classification_outbox WHERE state='review' AND route='classify' LIMIT 1");
+        if (probe.ExecuteScalar() is null) return 0;
+        var remote = winners.Where(e => e.ServerVersion > 0 && e.Kind is "face-state" or "face-rejection")
+            .Select(e => (e.OperationId, e.ServerVersion)).ToHashSet();
+        using var transaction = BeginTransaction();
+        using var query = Command("""
+            WITH candidates AS (
+                SELECT q.operation_id AS duplicate_id, q.epoch, m.entity_id AS face,
+                       m.operation_id AS original_edit, m.server_version AS original_version,
+                       f.model_version AS model, a.person_id AS target, p.id AS suggestion,
+                       n.operation_id AS rejection_edit, n.server_version AS rejection_version, n.value AS rejection_value,
+                       x.face_id AS rejected, s.operation_id AS original_id
+                FROM face_classification_outbox q
+                JOIN face_classification_outbox s ON s.state='saved' AND s.route=q.route
+                    AND s.epoch=q.epoch AND s.payload=q.payload AND s.seq<q.seq AND s.changed=1
+                JOIN face_classification_receipts r ON r.operation_id=s.operation_id
+                    AND r.epoch=s.epoch AND r.device_id='client-mirror'
+                JOIN mirror_checkpoint c ON c.epoch=q.epoch
+                JOIN detected_faces f ON f.id=json_extract(q.payload,'$.faceIds[0]') AND f.is_archived=0
+                JOIN face_person_assignments a ON a.face_id=f.id AND a.state='confirmed'
+                    AND a.person_id=json_extract(q.payload,'$.personId')
+                    AND a.person_id=json_extract(q.payload,'$.expectedManualPersonId')
+                JOIN people p ON p.id=json_extract(q.payload,'$.expectedSuggestedPersonId') AND p.id<>a.person_id
+                JOIN metadata_edits m ON m.kind='face-state' AND m.entity_id=f.id AND m.field='state'
+                    AND m.server_version>0 AND json_extract(m.value,'$.ConflictResolved')=1
+                    AND json_extract(m.value,'$.PersonId')=a.person_id AND json_extract(m.value,'$.State')='confirmed'
+                    AND json_extract(m.value,'$.ModelVersion')=f.model_version
+                LEFT JOIN metadata_edits n ON n.kind='face-rejection' AND n.entity_id=f.id AND n.field=CAST(p.id AS TEXT)
+                LEFT JOIN face_person_rejections x ON x.face_id=f.id AND x.person_id=p.id
+                WHERE q.state='review' AND q.route='classify' AND q.attempted=1
+                  AND json_extract(q.payload,'$.action')='resolve_conflict' AND json_array_length(q.payload,'$.faceIds')=1
+                  AND json_extract(r.response,'$.Changed')=1
+                  AND EXISTS (SELECT 1 FROM json_each(r.response,'$.Edits') e
+                      WHERE json_extract(e.value,'$.Kind')='face-state' AND json_extract(e.value,'$.EntityId')=f.id
+                        AND json_extract(e.value,'$.OperationId')=m.operation_id
+                        AND json_extract(e.value,'$.ServerVersion')=m.server_version AND json_extract(e.value,'$.Value')=m.value)
+                  AND NOT EXISTS (SELECT 1 FROM metadata_edit_conflicts k WHERE k.state='pending'
+                      AND k.kind IN ('face-state','face-rejection') AND k.entity_id=f.id)
+                  AND NOT EXISTS (SELECT 1 FROM face_classification_receipts d WHERE d.epoch=q.epoch AND d.operation_id=q.operation_id)
+                  AND (SELECT action FROM face_corrections WHERE face_id=f.id
+                       AND action IN ('model_conflict_resolved','model_conflict_reopened') ORDER BY id DESC LIMIT 1)='model_conflict_resolved'
+            )
+            SELECT duplicate_id, original_edit, original_version, rejection_edit, rejection_version
+            FROM candidates WHERE rejected IS NOT NULL AND rejection_version>0
+              AND json_extract(rejection_value,'$.Rejected')=1
+              AND json_extract(rejection_value,'$.ModelVersion')=model
+            """);
+        query.Transaction = transaction;
+        var ids = new HashSet<string>();
+        using (var rows = query.ExecuteReader())
+            while (rows.Read())
+                if (remote.Contains((rows.GetString(1), rows.GetInt64(2))) &&
+                    remote.Contains((rows.GetString(3), rows.GetInt64(4))))
+                    ids.Add(rows.GetString(0));
+        using var archive = Command("""
+            UPDATE face_classification_outbox SET state='archived-duplicate'
+            WHERE state='review' AND operation_id IN (SELECT value FROM json_each($ids))
+            """);
+        archive.Transaction = transaction;
+        archive.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        var count = archive.ExecuteNonQuery();
+        transaction.Commit();
+        return count;
     }
 
     public (int Pending, int Review) GetFaceClassificationQueueCounts()
