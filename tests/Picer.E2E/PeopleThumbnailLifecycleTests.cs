@@ -17,6 +17,10 @@ public sealed class PeopleThumbnailLifecycleTests
     private static readonly byte[] SampleImage = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=");
 
+    private static ImageRecord FaceCacheRecord(UnassignedFaceRecord face) =>
+        RemoteThumbnailCache.DerivedRecord("face-v1",
+            System.Text.Json.JsonSerializer.Serialize(new { face.FaceId, face.ImageId, face.Ordinal, face.Box }));
+
     [Fact]
     public void ReversingScrollPrioritizesNearestEarlierRowsAndClampsAtEdges()
     {
@@ -137,15 +141,24 @@ public sealed class PeopleThumbnailLifecycleTests
                     if (prefetch)
                     {
                         stage = "验证窗口内持续预取当前结果集";
-                        foreach (var id in Enumerable.Range(1, 9))
-                            viewModel.DisplayedFaces.Add(new(new(id, id, "unavailable-source.jpg", null, 0,
-                                new NormalizedFaceBox(0, 0, 1, 1), 1)));
+                        var records = Enumerable.Range(1, 9)
+                            .Select(id => new UnassignedFaceRecord(id, id, "unavailable-source.jpg", null, 0,
+                                new NormalizedFaceBox(0, 0, 1, 1), 1))
+                            .ToArray();
+                        foreach (var record in records) viewModel.DisplayedFaces.Add(new(record));
                         viewModel.ScheduleDisplayedFaceThumbnails([0, 1]);
                         var deadline = DateTime.UtcNow.AddSeconds(24);
+                        var cacheRecords = records.Select(FaceCacheRecord).ToArray();
+                        while ((!records.All(record => cache.TryGet(FaceCacheRecord(record)) is not null)
+                            || gateway!.Requested.Count < records.Length) && DateTime.UtcNow < deadline)
+                            await Task.Delay(20);
+                        Assert.All(cacheRecords, record => Assert.NotNull(cache.TryGet(record)));
+                        Assert.Equal(Enumerable.Range(1, 9).Select(id => (long)id), gateway!.Requested.Order());
+                        viewModel.ScheduleDisplayedFaceThumbnails(Enumerable.Range(0, records.Length));
+                        deadline = DateTime.UtcNow.AddSeconds(8);
                         while (!viewModel.DisplayedFaces.All(face => face.HasThumbnail) && DateTime.UtcNow < deadline)
                             await Task.Delay(20);
                         Assert.All(viewModel.DisplayedFaces, face => Assert.True(face.HasThumbnail));
-                        Assert.Equal(Enumerable.Range(1, 9).Select(id => (long)id), gateway!.Requested.Order());
                         viewModel.SetDisplayedFacePageActive(false);
                         await Task.Delay(450);
                         Assert.Equal(9, gateway.Requested.Count);
