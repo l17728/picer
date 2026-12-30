@@ -1,7 +1,8 @@
 ﻿param(
     [string]$PackageRoot = (Join-Path $PSScriptRoot "../artifacts/p1-release-20261008/Picer-win-x64"),
     [string]$TestRoot,
-    [ValidateRange(5, 600)][int]$StartupTimeoutSeconds = 45
+    [ValidateRange(5, 600)][int]$StartupTimeoutSeconds = 45,
+    [string]$Version
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($TestRoot)) { $TestRoot = Join-Path $PSScriptRoot '../artifacts/p1-tests' }
@@ -40,7 +41,14 @@ try {
         throw "Packaged GUI did not show a window within $StartupTimeoutSeconds seconds; startupLogPresent=$(Test-Path -LiteralPath $startupLog); processId=$($process.Id); isolatedDataRoot=$smokeRoot"
     }
     if (-not $ready) { throw "Packaged GUI did not become responsive within $StartupTimeoutSeconds seconds" }
-    if ($process.MainWindowTitle -ne 'Picer - 图片管理（本地）') { throw "Unexpected GUI window: $($process.MainWindowTitle)" }
+    $expectedTitlePrefix = 'Picer - 图片管理（本地） · v'
+    if (-not [string]::IsNullOrWhiteSpace($Version)) { $expectedTitlePrefix += $Version.TrimStart('v') }
+    $title = $process.MainWindowTitle
+    if (-not $title.StartsWith($expectedTitlePrefix, [StringComparison]::Ordinal) -or
+        ($title.Length -gt $expectedTitlePrefix.Length -and
+            -not $title.Substring($expectedTitlePrefix.Length).StartsWith(' · ', [StringComparison]::Ordinal))) {
+        throw "Unexpected GUI window: $title"
+    }
     $runtime = @($process.Modules | Where-Object { $_.ModuleName -eq 'coreclr.dll' })
     if ($runtime.Count -ne 1 -or -not $runtime[0].FileName.StartsWith($PackageRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'GUI did not load its self-contained runtime' }
     $process.Refresh()

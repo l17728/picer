@@ -34,6 +34,16 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.version || github.ref }}
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: main
+          path: release-validation
+      - name: Refresh package validation scripts from main
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath 'release-validation/tools/verify-user-installers.ps1' -Destination 'tools/verify-user-installers.ps1' -Force
+          Copy-Item -LiteralPath 'release-validation/tools/verify-p1-package.ps1' -Destination 'tools/verify-p1-package.ps1' -Force
       - name: Verify existing tag and checked-out commit
         shell: pwsh
         run: |
