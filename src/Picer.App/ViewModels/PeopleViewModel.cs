@@ -163,6 +163,38 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     [ObservableProperty] private UnassignedFaceViewModel? _selectedClusterFace;
     [ObservableProperty] private UnassignedFaceViewModel? _selectedDisplayedFace;
     [ObservableProperty] private string _displayedFacesTitle = "选择左侧分类查看人脸";
+    [ObservableProperty] private string _classificationHistory = "";
+
+    private async Task RefreshClassificationHistoryAsync(CancellationToken token = default)
+    {
+        var generation = Interlocked.Increment(ref _historyGeneration);
+        if (!_services.ServiceMode || _services.SyncClient is not { UsesAccountSpace: true })
+        {
+            ClassificationHistory = "";
+            return;
+        }
+        try
+        {
+            var text = await Task.Run(() =>
+            {
+                using var db = _database.OpenReadOnlyConnection();
+                var pending = db.GetFaceClassificationQueueCounts().Pending;
+                var audit = db.ReadFaceOperationAudit();
+                return pending == 0 && audit.History == 0 ? "" : $"分类操作待提交 {pending} 条 · {audit.Summary}";
+            }, token);
+            if (!token.IsCancellationRequested && generation == Volatile.Read(ref _historyGeneration))
+                ClassificationHistory = text;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (generation == Volatile.Read(ref _historyGeneration))
+                ClassificationHistory = "分类历史暂不可用，请刷新";
+            AppLogger.Warn($"Face operation history unavailable; type={error.GetType().Name}");
+        }
+    }
+
+    private long _historyGeneration;
     [ObservableProperty] private string _unassignedSummary = "待处理人脸";
     public DisplayedFaceCollectionKind DisplayedCollectionKind { get; private set; }
     [ObservableProperty] private string _newPersonName = "";
@@ -863,7 +895,6 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         var modelVersion = SelectedFaceModelVersion;
         var showPendingFaces = loadFaces && DisplayedCollectionKind is DisplayedFaceCollectionKind.None or DisplayedFaceCollectionKind.Unassigned;
         GatewayPeopleBrowseSnapshot snapshot;
-        (int Pending, int Review) classificationQueue = default;
         long classificationAtRead;
         while (true)
         {
@@ -892,12 +923,11 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 var queuedState = await Task.Run(() =>
                 {
                     using var reader = _database.OpenIndependentConnection();
-                    return (Counts: reader.GetFaceClassificationQueueCounts(), Removals: reader.GetQueuedFaceRemovalIds());
+                    return reader.GetQueuedFaceRemovalIds();
                 }, cancellation.Token);
-                classificationQueue = queuedState.Counts;
-                queuedRemovals.UnionWith(queuedState.Removals);
+                queuedRemovals.UnionWith(queuedState);
                 if (classificationAtRead == _faceClassificationSequence)
-                    _queuedRemovalInView.IntersectWith(queuedState.Removals);
+                    _queuedRemovalInView.IntersectWith(queuedState);
                 if (queuedRemovals.Count > 0)
                     snapshot = snapshot with
                     {
@@ -998,8 +1028,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             SuggestedPersonGroups.Add(new SuggestedPersonGroupViewModel(group));
         }
         UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
-        if (classificationQueue.Pending > 0 || classificationQueue.Review > 0)
-            UnassignedSummary += $" · 分类操作待提交 {classificationQueue.Pending} / 需复核 {classificationQueue.Review}";
+        _ = RefreshClassificationHistoryAsync(cancellation.Token);
         FacePartitionSummary = $"人脸分区 · 总 {snapshot.Partition.Total} = 不分类 {snapshot.Partition.Ignored} + 已命名 {snapshot.Partition.Named} + 待确认 {snapshot.Partition.Suggested} + 待命名 {snapshot.Partition.Candidate} + 待分类 {snapshot.Partition.Unassigned}";
         if (!snapshot.Partition.IsConserved)
             AppLogger.Error($"人脸分区数量不守恒：model={modelVersion}; total={snapshot.Partition.Total}; ignored={snapshot.Partition.Ignored}; named={snapshot.Partition.Named}; suggested={snapshot.Partition.Suggested}; candidate={snapshot.Partition.Candidate}; unassigned={snapshot.Partition.Unassigned}");
@@ -2794,6 +2823,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                 }, cancellation.Token, batchSize: 30);
             }
             UnassignedSummary = $"待处理人脸 · {snapshot.WorkQueue.Total}（待确认 {snapshot.WorkQueue.Suggested} / 待命名 {snapshot.WorkQueue.Candidate} / 待分类 {snapshot.WorkQueue.Unassigned}）";
+            _ = RefreshClassificationHistoryAsync(cancellation.Token);
             var standaloneTotal = snapshot.WorkQueue.Suggested + snapshot.WorkQueue.Unassigned;
             DisplayedFacesTitle = records.Count < standaloneTotal
                 ? $"待处理人脸（已显示 {records.Count} / 共 {standaloneTotal}）"
@@ -3396,6 +3426,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             if (!string.Equals(SelectedFaceModelVersion, modelVersion, StringComparison.OrdinalIgnoreCase))
                 return;
             UnassignedSummary = $"待处理人脸 · {counts.Total}（待确认 {counts.Suggested} / 待命名 {counts.Candidate} / 待分类 {counts.Unassigned}）";
+            await RefreshClassificationHistoryAsync();
             AppLogger.Info($"People pending summary refreshed: model={modelVersion ?? "default"}; total={counts.Total}; suggested={counts.Suggested}; candidate={counts.Candidate}; unassigned={counts.Unassigned}");
         }
         catch (Exception exception)

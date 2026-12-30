@@ -42,7 +42,13 @@ public sealed class RemoteMirrorReconciliationTests
             new(DateTime.UtcNow, 5, 7, true, 46, 47));
         var text = Picer.App.Views.DiagnosticCenterWindow.DescribeMirror(state);
         Assert.Contains("待处理 93 条", text);
-        Assert.Contains("人脸待复核 73", text);
+        Assert.Contains("历史操作复核记录 73 条", text);
+        var audit = new FaceOperationAudit(73, 73, 32);
+        var current = state with { Counts = state.Counts with { FaceAudit = audit } };
+        var updated = Picer.App.Views.DiagnosticCenterWindow.DescribeMirror(current);
+        Assert.Contains(audit.Summary, updated);
+        Assert.Contains("缺少拒绝记录 32 条", updated);
+        Assert.DoesNotContain("人脸待复核 73", updated);
         Assert.Contains("云端缺少关联目标", text);
         Assert.Contains("版本相同", text);
     }

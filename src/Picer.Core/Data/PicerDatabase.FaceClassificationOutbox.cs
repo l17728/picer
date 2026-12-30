@@ -5,6 +5,12 @@ using System.Text.Json;
 
 namespace Picer.Core.Data;
 
+public sealed record FaceOperationAudit(int History, int Matched, int MissingRejection)
+{
+    public string Summary => $"历史分类操作（全部模型）复核记录 {History} 条" +
+        (Matched == 0 ? "" : $"，其中归属已核实 {Matched} 条（缺少拒绝记录 {MissingRejection} 条）");
+}
+
 public sealed partial class PicerDatabase
 {
     private FaceClassificationJournal FaceJournal => new(DatabasePath + ".face-journal");
@@ -258,6 +264,46 @@ public sealed partial class PicerDatabase
         using var payload = JsonDocument.Parse(reader.GetString(2));
         return (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
             payload.RootElement.GetProperty("faceIds").EnumerateArray().Select(id => id.GetInt64()).ToArray());
+    }
+
+    // Review rows are historical attempts, not a list of unassigned faces. Never
+    // infer a receipt or rewrite the journal from a matching projection.
+    public FaceOperationAudit ReadFaceOperationAudit()
+    {
+        using var command = Command("""
+            WITH history AS (
+                SELECT epoch,route,CASE WHEN json_valid(payload) THEN payload ELSE '{}' END AS body
+                FROM face_classification_outbox WHERE state='review' AND route<>'catalog-edit'
+            ), matches AS (
+                SELECT json_extract(body,'$.faceIds[0]') AS face,
+                    json_extract(body,'$.expectedSuggestedPersonId') AS suggestion,
+                    CASE WHEN route='classify' AND epoch=(SELECT epoch FROM mirror_checkpoint LIMIT 1)
+                      AND json_extract(body,'$.action')='resolve_conflict'
+                      AND json_array_length(body,'$.faceIds')=1
+                      AND json_extract(body,'$.expectedManualPersonId')=json_extract(body,'$.personId')
+                      AND json_extract(body,'$.expectedSuggestedPersonId')>0
+                      AND EXISTS (
+                        SELECT 1 FROM face_person_assignments a
+                        JOIN detected_faces f ON f.id=a.face_id AND f.is_archived=0
+                        JOIN metadata_edits m ON m.kind='face-state' AND m.field='state'
+                          AND m.entity_id=a.face_id AND m.server_version>0
+                        WHERE a.face_id=json_extract(body,'$.faceIds[0]') AND a.state='confirmed'
+                          AND a.person_id=json_extract(body,'$.personId')
+                          AND json_extract(m.value,'$.PersonId')=a.person_id
+                          AND json_extract(m.value,'$.ModelVersion')=f.model_version
+                          AND json_extract(m.value,'$.State')='confirmed'
+                          AND json_extract(m.value,'$.ConflictResolved')=1)
+                    THEN 1 ELSE 0 END AS matched
+                FROM history
+            )
+            SELECT count(*),count(*) FILTER (WHERE matched=1),
+                count(*) FILTER (WHERE matched=1 AND NOT EXISTS (
+                    SELECT 1 FROM face_person_rejections x WHERE x.face_id=matches.face AND x.person_id=matches.suggestion))
+            FROM matches
+            """);
+        using var row = command.ExecuteReader();
+        row.Read();
+        return new(row.GetInt32(0), row.GetInt32(1), row.GetInt32(2));
     }
 
     public (int Pending, int Review) GetFaceClassificationQueueCounts()

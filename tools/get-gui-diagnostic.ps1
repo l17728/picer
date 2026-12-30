@@ -10,7 +10,7 @@ $mirror = $payload.report.Mirror
 if ($mirror) {
     $counts = $mirror.Counts
     Write-Host ("最近拉取 UTC {0}，最近完成 UTC {1}，连续未完成 {2} 次" -f $mirror.LastPullUtc,$mirror.LastSuccessUtc,$mirror.ConsecutiveFailures)
-    Write-Host ("待处理 {0}，其中相册 {1}、标签 {2}、描述 {3}、人物等 {4}、人脸队列 {5}。另有待复核 {6}、冲突 {7}" -f $counts.Pending,$counts.AlbumLinks,$counts.TagLinks,$counts.Descriptions,$counts.OtherEdits,$counts.FaceQueue,$counts.FaceReviews,$counts.Conflicts)
+    Write-Host ("待处理 {0}，其中相册 {1}、标签 {2}、描述 {3}、人物等 {4}、分类及目录操作 {5}。历史操作复核记录 {6} 条（非待分类人脸数）、元数据冲突 {7}" -f $counts.Pending,$counts.AlbumLinks,$counts.TagLinks,$counts.Descriptions,$counts.OtherEdits,$counts.FaceQueue,$counts.FaceReviews,$counts.Conflicts)
     if ($mirror.Catalog) {
         $catalog = $mirror.Catalog
         Write-Host ("同一索引代次 {0}，本地版本 {1}/{2}，云端版本 {3}/{4}，缺失相册/标签关联目标 {5}/{6}" -f $catalog.EpochMatches,$counts.MediaRevision,$counts.MetadataRevision,$catalog.RemoteMedia,$catalog.RemoteMetadata,$catalog.MissingAlbumLinks,$catalog.MissingTagLinks)

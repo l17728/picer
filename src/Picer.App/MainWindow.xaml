@@ -430,6 +430,16 @@
                             <StackPanel DockPanel.Dock="Top">
                                 <Button Content="{Binding UnassignedSummary}" AutomationProperties.Name="待处理人脸" Command="{Binding ShowUnassignedFacesCommand}" HorizontalContentAlignment="Left" Padding="10,7" Margin="0,0,0,3"
                                         ToolTip="尚未人工确认归属的单张人脸，包括未匹配人脸和等待确认的自动建议"/>
+                                <TextBlock Text="{Binding ClassificationHistory}" TextWrapping="Wrap" Foreground="#46596D" Margin="2,0,2,4"
+                                           ToolTip="按本机历史操作统计，不计入当前模型待处理人脸。归属已核实表示本机与已确认的索引记录一致，仍保留原操作记录。">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <Button Content="不分类" AutomationProperties.Name="不分类" Command="{Binding ShowIgnoredFacesCommand}" HorizontalContentAlignment="Left" Padding="10,7" Margin="0,0,0,8"
                                         ToolTip="选择右侧一张或多张人脸后按 Delete，可快速标记为不分类"/>
                                 <TextBlock Text="已命名人物" FontWeight="SemiBold" Margin="2,3"/>

@@ -45,7 +45,14 @@ public class MirrorDiagnosticTests
                 db.RecordMetadataEdit("tag-link", 99, "5", "1", transaction);
                 transaction.Commit();
             }
+            db.EnqueueFaceClassification("history", "epoch", "classify", """{"action":"resolve_conflict","faceIds":[1]}""");
+            db.CompleteFaceClassification("history", null, needsReview: true);
+            db.EnqueueFaceClassification("catalog", "epoch", "catalog-edit", "{}");
+            db.CompleteFaceClassification("catalog", null, needsReview: true);
             var before = MirrorCounts.Read(db);
+            Assert.Equal(new FaceOperationAudit(1, 0, 0), before.FaceAudit);
+            Assert.Equal(db.GetFaceClassificationQueueCounts().Review, before.FaceReviews);
+            Assert.Equal(1, before.CatalogReviews);
             Assert.Equal(2, before.Pending);
             var missing = new HashSet<string>();
             var check = MirrorCounts.Compare(db, "epoch", 7, 9, [], [5], missing);

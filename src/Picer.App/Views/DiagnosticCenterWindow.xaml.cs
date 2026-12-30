@@ -66,9 +66,10 @@ public partial class DiagnosticCenterWindow : Window
         {
             $"最近拉取 {When(state.LastPullUtc)}　最近同步完成 {When(state.LastSuccessUtc)}　连续未完成 {state.ConsecutiveFailures} 次" +
                 (state.RetryPending ? "　等待重试" : ""),
-            $"待处理 {c.Pending} 条（描述 {c.Descriptions}、相册关联 {c.AlbumLinks}、标签关联 {c.TagLinks}、人物等 {c.OtherEdits}、人脸队列 {c.FaceQueue}）" +
+            $"待处理 {c.Pending} 条（描述 {c.Descriptions}、相册关联 {c.AlbumLinks}、标签关联 {c.TagLinks}、人物等 {c.OtherEdits}、分类及目录操作 {c.FaceQueue}）" +
                 (c.StagedFaces ? "　另有暂存人脸操作" : "") + (state.CanPublish ? "" : "　未启用账号编辑上传"),
-            $"人脸待复核 {c.FaceReviews}　元数据冲突 {c.Conflicts}　场景正文 {c.SceneTexts}　布局 {c.SceneLayouts}　成员不完整 {c.MissingSceneMembers}"
+            c.FaceAudit?.Summary ?? $"历史操作复核记录 {c.FaceReviews} 条",
+            $"目录操作复核 {c.CatalogReviews}　元数据冲突 {c.Conflicts}　场景正文 {c.SceneTexts}　布局 {c.SceneLayouts}　成员不完整 {c.MissingSceneMembers}"
         };
         if (state.Catalog is { } check)
         {

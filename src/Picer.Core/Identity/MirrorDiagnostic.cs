@@ -62,6 +62,8 @@ public sealed record MirrorCounts(long? MediaRevision, long? MetadataRevision, i
     int AlbumLinks, int TagLinks, int OtherEdits, int FaceQueue, int FaceReviews, int Conflicts,
     bool StagedFaces, int SceneTexts, int SceneLayouts, int MissingSceneMembers)
 {
+    public int CatalogReviews { get; init; }
+    public FaceOperationAudit? FaceAudit { get; init; }
     public int Pending => Descriptions + AlbumLinks + TagLinks + OtherEdits + FaceQueue;
 
     public static MirrorCounts Read(PicerDatabase database)
@@ -69,6 +71,7 @@ public sealed record MirrorCounts(long? MediaRevision, long? MetadataRevision, i
         using var db = database.OpenReadOnlyConnection();
         var checkpoint = db.GetMirrorCheckpoint();
         var staged = db.HasStagedFaceClassifications();
+        var audit = db.ReadFaceOperationAudit();
         using var query = db.Command("""
             SELECT (SELECT COUNT(*) FROM description_outbox WHERE acknowledged=0),
                 (SELECT COUNT(*) FROM metadata_edits WHERE server_version=0 AND kind='album-link'),
@@ -76,7 +79,7 @@ public sealed record MirrorCounts(long? MediaRevision, long? MetadataRevision, i
                 (SELECT COUNT(*) FROM metadata_edits WHERE server_version=0 AND kind IN
                     ('person','face-state','face-rejection','video-face-state','video-face-rejection')),
                 (SELECT COUNT(*) FROM face_classification_outbox WHERE state IN ('pending','received')),
-                (SELECT COUNT(*) FROM face_classification_outbox WHERE state='review'),
+                (SELECT COUNT(*) FROM face_classification_outbox WHERE state='review' AND route='catalog-edit'),
                 (SELECT COUNT(*) FROM metadata_edit_conflicts WHERE state='pending'),
                 (SELECT COUNT(*) FROM scene_group_descriptions WHERE state='accepted'
                     AND provider<>'picer-local-layout' AND length(trim(summary))>0),
@@ -88,8 +91,9 @@ public sealed record MirrorCounts(long? MediaRevision, long? MetadataRevision, i
         using var row = query.ExecuteReader();
         row.Read();
         return new(checkpoint?.MediaRevision, checkpoint?.MetadataRevision, row.GetInt32(0), row.GetInt32(1),
-            row.GetInt32(2), row.GetInt32(3), row.GetInt32(4), row.GetInt32(5), row.GetInt32(6), staged,
-            row.GetInt32(7), row.GetInt32(8), row.GetInt32(9));
+            row.GetInt32(2), row.GetInt32(3), row.GetInt32(4), audit.History, row.GetInt32(6), staged,
+            row.GetInt32(7), row.GetInt32(8), row.GetInt32(9))
+            { FaceAudit = audit, CatalogReviews = row.GetInt32(5) };
     }
 
     public static MirrorCatalogCheck Compare(PicerDatabase database, string epoch, long media, long metadata,
