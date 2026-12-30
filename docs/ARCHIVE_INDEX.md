@@ -1,12 +1,28 @@
 # 历史文档索引
 
-更新：2026-10-10。以下报告保留原始设计、问题、测试和部署事实，不作为当前待办清单。现状先读[当前能力](CURRENT_CAPABILITIES_2026-10-09.md)、[开发计划](DEVELOPMENT_PLAN.md)和[架构说明](SDD.md)。
+更新：2026-12-30。以下报告保留原始设计、问题、测试和部署事实，不作为当前待办清单。现状先读[当前能力](CURRENT_CAPABILITIES_2026-10-09.md)、[开发计划](DEVELOPMENT_PLAN.md)和[架构说明](SDD.md)。
 
 本索引不替代报告中的适用范围；历史模型准确率、计划表结构或“已部署”不自动适用于现版本。四项真实质量/硬件 P2 仍暂停。当前发布实施、用户说明与持续维护的部署手册见[文档导航](README.md)。
 
 ## 未按日期命名的历史资料
 
 - [人脸训练 Agent 冷启动记忆](FACE_TRAINING_AGENT_MEMORY.md)
+
+## 2026-12-30
+
+- [缩略图窗口全量预取与 GUI 更新发布](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md)
+- [缩略图预取和内存复核](THUMBNAIL_LOOKAHEAD_2026-12-30.md)
+- [缩略图延迟观测](THUMBNAIL_LATENCY_2026-12-30.md)
+- [缩略图内存优化](THUMBNAIL_MEMORY_2026-12-30.md)
+- [缩略图失败恢复](THUMBNAIL_RECOVERY_2026-12-30.md)
+- [缩略图生产 rollout 记录](THUMBNAIL_ROLLOUT_2026-12-30.md)
+- [人脸操作审计](FACE_OPERATION_AUDIT_2026-12-30.md)
+- [人脸副本复核修复](FACE_DUPLICATE_REVIEW_REPAIR_2026-12-30.md)
+- [GUI 版本与人脸冲突显示](GUI_VERSION_FACE_CONFLICT_2026-12-30.md)
+- [镜像同步性能](MIRROR_SYNC_PERFORMANCE_2026-12-30.md)
+- [镜像诊断](MIRROR_DIAGNOSTICS_2026-12-30.md)
+- [目录链接恢复](CATALOG_LINK_RECOVERY_2026-12-30.md)
+- [IndexService 清理与部署](INDEXSERVICE_CLEANUP_DEPLOYMENT_2026-12-30.md)
 
 ## 2026-10-10
 

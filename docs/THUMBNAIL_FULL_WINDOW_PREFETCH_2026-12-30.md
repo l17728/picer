@@ -34,6 +34,8 @@ Picer.Core.dll SHA-256: b36acac70b0b86075478c2570f2f891956ee3bb49519cb2ea34b26e1
 
 [下载 Windows x64 GUI 压缩包](https://catown.cloud/picer/Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip)
 
+该压缩包是 GUI-only 直接更新包，不是新的正式 GitHub Release。目标电脑的程序目录尚未由本轮操作替换；安装后仍需完成现场滚动和页面恢复验收。
+
 ```text
 本机：G:\picer\artifacts\windowwarm-all-20261230\Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip
 大小：384,927,639 字节

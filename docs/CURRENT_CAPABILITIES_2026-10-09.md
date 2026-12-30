@@ -1,5 +1,11 @@
 ﻿# 当前能力与验证状态
 
+## 2026-12-30 缩略图窗口全量预取
+
+- 缩略图页面在保持活动时会持续处理当前已加载结果集，覆盖本地直读、服务端浏览、人脸页和通用缩略图列表。远程项目持续获取缩略图；本地直读模式预热已有缩略图/预览文件，不长期保留离屏 Bitmap。屏内项目优先；滚动不取消离屏任务，隐藏或离开页面会取消，重新进入后恢复。
+- GUI 源码提交为 `0e9949a`，全解决方案严格 Debug 构建通过，0 警告、0 错误。独立 GUI 更新包已发布到中转站并完成大小及 SHA-256 核验：[下载 GUI 压缩包](https://catown.cloud/picer/Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip)。
+- 这是当前缩略图修复的直接分发包，不替代 v1.6.7 正式 GitHub Release，也不包含 MediaAgent 更新。本次未运行测试套件，目标电脑上的安装和滚动现场验收仍待完成。详情见[全窗口预取报告](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md)。
+
 ## 2026-12-28 新电脑实机验证
 
 Windows [v1.6.7](RELEASE_1_6_7_2026-12-18.md) 配合生产 IndexService `fa18c61`，使用 `https://catown.cloud:8445` 成功登录并激活新设备。未重新发布 GUI。旧地址仍被服务端接受，公网可达性受网络环境影响。见[新电脑登录与排障](LOCAL_ACCOUNT_REMOTE_GUI_GUIDE.md)和[双域名部署与实机验证](INDEX_SERVICE_ALTERNATE_ORIGIN_2026-12-27.md)。
@@ -7,7 +13,7 @@ Windows [v1.6.7](RELEASE_1_6_7_2026-12-18.md) 配合生产 IndexService `fa18c61
 ## 2026-12-18 正式运行基线
 
 - Windows x64 正式 GUI 和 Linux x64 生产 IndexService 均已切换至 `dc4497a`。人物页、图库及视频人物选择使用实时读取。共用的精确副本规则覆盖复核列表，已命名和不分类从实际有标注的副本中选择展示代表。待处理汇总使用列表的筛选结果。[副本复核](FACE_SOURCE_REVIEW_2026-12-18.md) · [队列计数与生产验收](FACE_QUEUE_COUNT_2026-12-18.md)
-- 冲突复核记录正确归属与被否定的人物，两者随事务及撤销回执流转。人脸小图临时失败会重试，停滚后低优先级预取后两屏。[复核回馈](FACE_CONFLICT_NEGATIVE_FEEDBACK_2026-12-18.md) · [小图预取](PEOPLE_VIEWPORT_PREFETCH_2026-12-18.md)
+- 冲突复核记录正确归属与被否定的人物，两者随事务及撤销回执流转。人脸小图临时失败会重试；2026-12-18 的正式版曾在停滚后预取后两屏，该范围已由上方 2026-12-30 全窗口更新取代。[复核回馈](FACE_CONFLICT_NEGATIVE_FEEDBACK_2026-12-18.md) · [历史小图预取](PEOPLE_VIEWPORT_PREFETCH_2026-12-18.md)
 - 分类树的「用户标签」与标签页共用账户目录，正式 GUI 曾回读全部 47 个标签。InsightFace 自动评估已达到独立样本门槛，最新评估维持 `0.415`。[标签验收](CLASSIFICATION_USER_TAG_TREE_2026-12-17.md) · [校准复验](OPTIMIZATION_ACCEPTANCE_2026-12-17.md)
 
 已知差异和待办见[开发计划](DEVELOPMENT_PLAN.md)。以下内容保留为历史发布与验证记录。

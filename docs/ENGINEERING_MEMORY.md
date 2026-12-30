@@ -1,5 +1,13 @@
 # Picer 工程记忆：提交、构建与 GUI 基线
 
+## 2026-12-30 缩略图窗口全量预取更新
+
+- 源码提交：`362731f`、`0e9949a`；文档发布记录提交：`da15293`。实现覆盖本地和远程缩略图页面当前已加载结果集；活动窗口内持续调度，屏内优先，窗口隐藏/卸载/换结果集时取消未完成任务并在返回后恢复。
+- 严格构建：`dotnet build picer.sln -c Debug --no-restore --warnaserror`，0 警告、0 错误。此次未运行测试套件，未完成目标电脑的 GUI 现场验收。
+- GUI Release 产物：`G:\picer\artifacts\windowwarm-all-20261230\gui\Picer.App.exe`，ProductVersion `1.0.0+0e9949a8072c6fd453da5895f6dcfababde891cd`，SHA-256 `9a451d465c8527cede6b09f0bda7f62f71d2092f8a05fcc122107d3e05a47765`。`Picer.App.dll` SHA-256 `81e0ded31dd266824b4666da81dd8e6543a3d171cb7760221fb7d42834cca5f0`；`Picer.Core.dll` SHA-256 `b36acac70b0b86075478c2570f2f891956ee3bb49519cb2ea34b26e1d005ad7b`。
+- GUI-only portable ZIP：`G:\picer\artifacts\windowwarm-all-20261230\Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip`，384,927,639 字节、652 个文件，SHA-256 `501d65c813e837d2524ac64183aef44f3ab79dc93f47179521295a128548d856`。服务器文件哈希一致，Nginx 配置检查和 reload 成功，公网 HEAD 返回 HTTP 200、Content-Length `384927639`：[下载链接](https://catown.cloud/picer/Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip)。
+- 该包是独立 GUI 更新包，不是新的正式 GitHub Release，不含 MediaAgent 或离线模型 runtime。目标电脑需关闭 GUI 后覆盖程序目录中的全部包文件；不能只换 EXE。
+
 2026-11-28 家庭照片分类变更须同时使用空白图、已知主题图和携带索引描述的真实样本验收，并核对模型调用成功数与实际标签数量。见[分类质量、正式构建及部署记录](CLASSIFICATION_QUALITY_2026-11-28.md)。
 
 2026-11-28 正式分类窗口已接入新标签建议审核和代表照片匹配。提交、正式路径、哈希及界面验收记录见 [从模型建议建立新标签](CLASSIFICATION_SUGGESTIONS_GUI_2026-11-28.md)。

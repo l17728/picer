@@ -4,7 +4,7 @@
 
 ## 安装与一键配置
 
-1. 打开 [Picer 最新正式 Release](https://github.com/l17728/picer/releases/latest)，下载该版本的 `Picer-v1.6.7-win-x64-setup.exe`，双击安装并启动 Picer。私有仓库需要先登录有访问权限的 GitHub 账号。远程浏览只需 GUI；新电脑不必启动 MediaAgent，也不需要自行安装 Python、CUDA、FFmpeg 或本地模型。
+1. 打开 [Picer 最新正式 Release](https://github.com/l17728/picer/releases/latest)，下载该版本的 `Picer-v1.6.7-win-x64-setup.exe`，双击安装并启动 Picer。私有仓库需要先登录有访问权限的 GitHub 账号。远程浏览只需 GUI；新电脑不必启动 MediaAgent，也不需要自行安装 Python、CUDA、FFmpeg 或本地模型。若还要使用 2026-12-30 的缩略图窗口全量预取修复，可安装后关闭 GUI，再使用[独立 GUI ZIP 更新包](https://catown.cloud/picer/Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip)覆盖 GUI 程序目录中的全部文件；这是直发更新包，不是新的正式 Release。
 2. 打开 Windows **设置 → 时间和语言 → 日期和时间**，确认时区正确，开启 **自动设置时间**，点击 **立即同步**。
 3. 使用本项目生产服务时，在 **文件 → 一键配置新服务…** 中填写 `https://catown.cloud:8445` 和已有照片空间的用户名、密码，点击 **开始配置**。自建实例请先与管理员核对完整 HTTPS 地址，避免把账号密码提交给其他服务。
 4. 配置成功后程序自动重启。等待目录加载，检查照片空间。新电脑没有可访问的来源目录时，程序会跳过本机驻留代理，仍可使用远程来源。

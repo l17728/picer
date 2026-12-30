@@ -4,6 +4,8 @@
 
 ## 运行版本
 
+> 本报告记录较早构建的部署和测量状态；后续 `0e9949a` GUI 更新包已单独发布。当前包和目标电脑现场验收状态见[全窗口预取报告](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md)。
+
 - GUI ffd69ad，G:\picer\artifacts\look-20261230\gui-final\Picer.App.exe
 - MediaAgent 00679a4，G:\picer\artifacts\look-20261230\agent\Picer.MediaAgent.exe，保留驻留代理的中转源参数。
 - Linux IndexService 从 2c03dd7 打包，服务逻辑对应 00679a4。实际部署使用以下产物，区别于前一份报告中的独立构建。

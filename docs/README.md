@@ -1,6 +1,6 @@
 # Picer 文档导航
 
-文档按源码现状、使用说明和历史证据阅读。以[当前能力与验证状态](CURRENT_CAPABILITIES_2026-10-09.md)判断哪些功能已经实现、验证或部署；历史报告中的“当前”“未完成”和旧测试数量仅指报告编写时。
+2026-12-30 更新。文档按源码现状、使用说明和历史证据阅读。以[当前能力与验证状态](CURRENT_CAPABILITIES_2026-10-09.md)和[开发计划](DEVELOPMENT_PLAN.md)判断哪些功能已经实现、验证或部署；历史报告中的“当前”“未完成”和旧测试数量仅指报告编写时。
 
 新用户请先看[安装指南](RELEASE_GUIDE.md)和[新电脑登录与排障](LOCAL_ACCOUNT_REMOTE_GUI_GUIDE.md)。Windows 客户端见 [v1.6.7 发布记录](RELEASE_1_6_7_2026-12-18.md)。生产 IndexService 的版本和 12 月 28 日登录结果见[双域名部署与实机验证](INDEX_SERVICE_ALTERNATE_ORIGIN_2026-12-27.md)。四项真实质量与硬件验收仍暂停。
 
@@ -18,7 +18,8 @@
 | [Linux 升级流程](INDEX_SERVICE_AUTOMATED_UPGRADE_2026-09-30.md) | 备份、升级、健康检查和回滚 |
 | [仓库协作约定](../AGENTS.md) | 构建、测试和架构不变量 |
 | [全部历史报告](ARCHIVE_INDEX.md) | 按日期浏览保留的设计、修复、评审与验收证据 |
-| [本次文档刷新记录](DOCUMENTATION_REFRESH_2026-10-10.md) | 现状校对范围、修正内容及文档检查 |
+| [缩略图窗口全量预取](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md) | 当前 GUI 更新包、持续预取行为、构建哈希和发布核验 |
+| [历史文档刷新记录](DOCUMENTATION_REFRESH_2026-10-10.md) | 2026-10-10 文档校对范围和当时的检查证据 |
 
 ## 账户系统设计与当前开发
 
@@ -32,6 +33,7 @@
 
 ## 最近实现与验证
 
+- [缩略图窗口全量预取（2026-12-30）](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md)：本地与远程缩略图页面覆盖当前已加载结果集；GUI-only 更新包已发布并核验，目标电脑现场验收仍待完成。
 - [七项性能与后台维护改造](PERFORMANCE_FOLLOWUP_IMPLEMENTATION_2026-10-10.md)：缓存锁、并发预读、小 Range、连接复用、源端预处理、缩略图优先和独立后台检查，本次发布证据集中记录于此。
 
 - [远程媒体实施与验收](MEDIA_STREAMING_IMPLEMENTATION_2026-10-10.md)：保留 v1.3.5 的照片预览、二进制 Range、播放器策略、639 单元/88 桌面测试及当时的部署证据；v1.4.0 新增交付以本版记录为准。

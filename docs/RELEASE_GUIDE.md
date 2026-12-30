@@ -1,6 +1,8 @@
 # Picer 安装指南
 
-2026-12-28 更新。Windows x64 正式安装包为 [v1.6.7](https://github.com/l17728/picer/releases/tag/v1.6.7) 的 `Picer-v1.6.7-win-x64-setup.exe`。仓库为私有，下载需要访问权限。当前用户安装无需管理员权限，目标系统为Windows 10/11 x64。升级前退出GUI和驻留程序；若Windows提示文件被占用，请停止对应旧进程后重试，不强行覆盖正在使用的文件。
+2026-12-30 更新。Windows x64 正式安装包仍为 [v1.6.7](https://github.com/l17728/picer/releases/tag/v1.6.7) 的 `Picer-v1.6.7-win-x64-setup.exe`。仓库为私有，下载需要访问权限。当前用户安装无需管理员权限，目标系统为Windows 10/11 x64。升级前退出GUI和驻留程序；若Windows提示文件被占用，请停止对应旧进程后重试，不强行覆盖正在使用的文件。
+
+缩略图窗口全量预取的独立 GUI 更新包于 2026-12-30 发布在中转站：[下载 Windows x64 GUI ZIP](https://catown.cloud/picer/Picer-GUI-win-x64-windowwarm-20261230-0e9949a-portable.zip)，SHA-256 为 `501d65c813e837d2524ac64183aef44f3ab79dc93f47179521295a128548d856`。它不是新的正式 GitHub Release，也不包含 MediaAgent；关闭 GUI 后把 ZIP 内全部文件解压覆盖到现有 GUI 程序目录。[完整构建记录](THUMBNAIL_FULL_WINDOW_PREFETCH_2026-12-30.md)
 
 ## 普通 Windows 用户选择哪个安装器
 
