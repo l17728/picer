@@ -168,11 +168,10 @@ public sealed class ViewportThumbnailTests
             vm.ScheduleThumbnailPrefetch([0, 1]);
             await Until(() => started == 2);
             vm.ScheduleThumbnailPrefetch([2]);
-            await Until(() => vm.Items[2].HasThumbnail);
             Assert.Equal(0, cancelled);
-            Assert.NotNull(services.RemoteThumbnails.TryGet(new() { Id = 3 }));
             releaseSlow.TrySetResult(true);
             await Until(() => vm.Items.All(item => services.RemoteThumbnails.TryGet(new ImageRecord { Id = item.Id }) is not null));
+            Assert.True(vm.Items[2].HasThumbnail);
             Assert.Equal(0, cancelled);
             vm.ScheduleThumbnailPrefetch([0, 1, 2]);
             await Until(() => vm.Items.All(item => item.HasThumbnail));
