@@ -52,6 +52,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private readonly SemaphoreSlim _analysisGate = new(1, 1);
     private readonly SemaphoreSlim _organizeGate = new(1, 1);
     private readonly SemaphoreSlim _localCropSlots = new(6, 6);
+    private readonly SemaphoreSlim _faceMissSlots = new(6, 6);
     // Face crops use a separate adapter/cache, but share the same bounded
     // scheduling rule as media thumbnails so entering a large people group
     // cannot start thousands of decoders at once.
@@ -126,7 +127,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
                         var stream = await _mediaGateway.OpenFaceThumbnailAsync(face.FaceId, cancellationToken: token).ConfigureAwait(false);
                         if (stream is null) AppLogger.Warn("Remote face thumbnail missing from source response");
                         return stream;
-                    }, cancellationToken, prefetch, deferMiss).ConfigureAwait(false);
+                    }, cancellationToken, prefetch, deferMiss, _faceMissSlots).ConfigureAwait(false);
                 if (decoded is not null && legacy is not null)
                     try { File.Delete(legacy); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 return new(null, decoded, decoded is null);
@@ -3487,7 +3488,13 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
             var changed = !_displayedVisibleIndices.SequenceEqual(next);
             if (changed) _viewportRevision++;
             _displayedViewportChangedAt = Stopwatch.GetTimestamp();
-            if (changed) _displayedPrefetchCancellation?.Cancel();
+            if (changed && _displayedPrefetchCancellation is { } prefetch)
+            {
+                // Keep an in-flight crop when it moves into view.
+                var promoted = next.Any(index => index >= 0 && index < DisplayedFaces.Count &&
+                    _activeThumbnails.GetValueOrDefault(DisplayedFaces[index]) == prefetch);
+                if (!promoted) prefetch.Cancel();
+            }
             if (_displayedPrefetchCancellation is null && next.Length > 0
                 && _displayedVisibleIndices.Length > 0 && !next.Intersect(_displayedVisibleIndices).Any())
             {
@@ -3629,7 +3636,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             if (!DisplayedFaces.Contains(item)) return;
             FaceThumbnailResult image;
-            var deferMiss = TimeSpan.FromMilliseconds(90) - Stopwatch.GetElapsedTime(_displayedViewportChangedAt);
+            var deferMiss = TimeSpan.FromMilliseconds(180) - Stopwatch.GetElapsedTime(_displayedViewportChangedAt);
             try { image = await GetFaceThumbnailAsync(item.Record, cancellationToken, prefetch, deferMiss); }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {

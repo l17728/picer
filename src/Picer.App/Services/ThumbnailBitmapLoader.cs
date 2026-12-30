@@ -7,7 +7,8 @@ internal static class ThumbnailBitmapLoader
 {
     public static async Task<BitmapImage?> LoadRemoteAsync(Picer.Core.Gateway.RemoteThumbnailCache cache,
         Picer.Core.Models.ImageRecord record, Func<CancellationToken, Task<Stream?>> source,
-        CancellationToken token, bool prefetch = false, TimeSpan deferMiss = default)
+        CancellationToken token, bool prefetch = false, TimeSpan deferMiss = default,
+        SemaphoreSlim? missSlots = null)
     {
         using var trace = new Picer.Core.Logging.MediaReadTrace("thumbnail-bitmap");
         var cached = cache.TryGet(record);
@@ -16,7 +17,17 @@ internal static class ThumbnailBitmapLoader
             await Task.Delay(deferMiss, token).ConfigureAwait(false);
         for (var attempt = 0; ; attempt++)
         {
-            var path = cached ?? await cache.GetOrDownloadAsync(record, source, token, prefetch).ConfigureAwait(false);
+            var path = cached;
+            if (path is null)
+            {
+                if (missSlots is not null) await missSlots.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    path = await cache.GetOrDownloadAsync(record, source, token, prefetch).ConfigureAwait(false);
+                }
+                finally { missSlots?.Release(); }
+            }
             if (path is null) return null;
             try
             {

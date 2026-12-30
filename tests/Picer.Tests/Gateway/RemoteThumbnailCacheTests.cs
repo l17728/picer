@@ -8,6 +8,19 @@ namespace Picer.Tests.Gateway;
 public sealed class RemoteThumbnailCacheTests
 {
     [Fact]
+    public void PressureReservesForegroundCapacityAndRecoversAfterHealthyDownloads()
+    {
+        var scheduler = new ThumbnailWorkScheduler(3, 1);
+        scheduler.ReportPressure(true);
+        scheduler.ReportPressure(true);
+        Assert.Equal(2, scheduler.Snapshot().Limit);
+        for (var i = 0; i < 5; i++) scheduler.ReportPressure(false);
+        Assert.Equal(2, scheduler.Snapshot().Limit);
+        scheduler.ReportPressure(false);
+        Assert.Equal(3, scheduler.Snapshot().Limit);
+    }
+
+    [Fact]
     public async Task EmptyResponseIsNotPublishedAndNextRequestCanRecover()
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-thumb-empty-" + Guid.NewGuid().ToString("N"));

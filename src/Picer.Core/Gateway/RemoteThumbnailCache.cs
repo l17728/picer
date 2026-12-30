@@ -18,6 +18,7 @@ public sealed class RemoteThumbnailCache : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<string, Flight> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ThumbnailWorkScheduler _downloads = new(3, 1);
+    private long _downloadCount;
     public static ImageRecord DerivedRecord(string kind, string versionedIdentity) => new()
     {
         ContentSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(kind + ":" + versionedIdentity))).ToLowerInvariant()
@@ -207,7 +208,11 @@ public sealed class RemoteThumbnailCache : IDisposable
             // Waiting behind the viewport is not a network timeout.
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
             trace.Mark("admitted");
-            owner.Ready.TrySetResult(await DownloadCoreAsync(key, owner, openSource, deadline.Token).ConfigureAwait(false));
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var path = await DownloadCoreAsync(key, owner, openSource, deadline.Token).ConfigureAwait(false);
+            if (path is not null)
+                _downloads.ReportPressure(System.Diagnostics.Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(10));
+            owner.Ready.TrySetResult(path);
         }
         catch (OperationCanceledException) when (owner.Stop.IsCancellationRequested)
         {
@@ -217,12 +222,26 @@ public sealed class RemoteThumbnailCache : IDisposable
         catch (OperationCanceledException exception)
         {
             trace.Mark("timeout");
+            _downloads.ReportPressure(true);
             owner.Ready.TrySetException(new HttpRequestException("thumbnail_timeout", exception, System.Net.HttpStatusCode.RequestTimeout));
             _ = owner.Ready.Task.Exception;
         }
-        catch (Exception exception) { trace.Failure(exception); owner.Ready.TrySetException(exception); _ = owner.Ready.Task.Exception; }
+        catch (Exception exception)
+        {
+            if (exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests
+                or System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout })
+                _downloads.ReportPressure(true);
+            trace.Failure(exception);
+            owner.Ready.TrySetException(exception);
+            _ = owner.Ready.Task.Exception;
+        }
         finally
         {
+            if (Interlocked.Increment(ref _downloadCount) % 16 == 1)
+            {
+                var queue = _downloads.Snapshot();
+                Picer.Core.Logging.AppLogger.Info($"Thumbnail queue active={queue.Active}; pending={queue.Pending}; limit={queue.Limit}");
+            }
             lock (_sync) if (_inFlight.TryGetValue(key, out var current) && ReferenceEquals(current, owner)) _inFlight.Remove(key);
             owner.Stop.Dispose();
         }
