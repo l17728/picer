@@ -74,4 +74,27 @@ internal sealed class ThumbnailLookahead
             yield return index;
         }
     }
+
+    // Warm the whole active result set, starting in the current scroll direction.
+    internal IEnumerable<int> All(int first, int last, int count)
+    {
+        if (count <= 0) yield break;
+        if (first < 0 || last < first)
+        {
+            for (var index = 0; index < count; index++) yield return index;
+            yield break;
+        }
+        first = Math.Clamp(first, 0, count - 1);
+        last = Math.Clamp(last, first, count - 1);
+        if (Reverse)
+        {
+            for (var index = first - 1; index >= 0; index--) yield return index;
+            for (var index = last + 1; index < count; index++) yield return index;
+        }
+        else
+        {
+            for (var index = last + 1; index < count; index++) yield return index;
+            for (var index = first - 1; index >= 0; index--) yield return index;
+        }
+    }
 }

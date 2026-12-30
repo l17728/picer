@@ -56,6 +56,8 @@ public partial class ServiceBrowseViewModel : ObservableObject
     }
     private readonly Dictionary<ServicePhotoItem, ThumbnailLoad> _thumbnailLoads = [];
     private readonly HashSet<ServicePhotoItem> _deferredThumbnails = [];
+    private readonly HashSet<ServicePhotoItem> _warmedThumbnails = [];
+    private readonly HashSet<ServicePhotoItem> _thumbnailCacheChecked = [];
     private CancellationTokenSource? _thumbnailPageCts = new();
     private Task? _thumbnailWorker;
     private long _thumbnailRequestTicks;
@@ -108,7 +110,6 @@ public partial class ServiceBrowseViewModel : ObservableObject
             else
             {
                 _deferredThumbnails.Add(item);
-                work.Stop.Cancel();
             }
         }
         _thumbnailGate.RefreshPriorities();
@@ -129,16 +130,18 @@ public partial class ServiceBrowseViewModel : ObservableObject
                 if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }
                 var visible = _visibleThumbnailIndices;
                 var first = visible.Count > 0 ? visible.Min() : 0;
-                var near = _lookahead.Near(first, visible.DefaultIfEmpty(-1).Max(), Items.Count).Select(i => Items[i]);
+                var last = visible.DefaultIfEmpty(-1).Max();
+                var restOfWindow = _lookahead.All(first, last, Items.Count).Select(index => Items[index]);
                 if (_deferredThumbnails.Count > 0)
                 {
                     var currentItems = Items.ToHashSet();
                     _deferredThumbnails.RemoveWhere(item => item.HasThumbnail || !currentItems.Contains(item));
                 }
                 var visibleItems = visible.Where(index => index >= 0 && index < Items.Count).Select(index => Items[index]).ToHashSet();
-                var ordered = visibleItems.Concat(near).Concat(_deferredThumbnails).Distinct().ToArray();
+                var ordered = visibleItems.Concat(restOfWindow).Concat(_deferredThumbnails).Distinct().ToArray();
                 var now = DateTimeOffset.UtcNow;
                 var pending = ordered.Where(item => !item.HasThumbnail && !item.IsThumbnailLoading
+                        && !_warmedThumbnails.Contains(item) && !IsCached(item)
                         && _thumbnailRetries.CanRetry(item.Id, now))
                     .Take(Math.Max(0, 8 - _thumbnailLoads.Count)).ToArray();
                 if (pending.Length == 0)
@@ -219,13 +222,21 @@ public partial class ServiceBrowseViewModel : ObservableObject
             using var slot = await (cached is null ? _thumbnailGate : _cachedThumbnailGate)
                 .EnterAsync(() => Volatile.Read(ref work.Visible), work.Stop.Token);
             trace.Mark("admitted");
-            var image = await Picer.App.Services.ThumbnailBitmapLoader.LoadRemoteAsync(_services.RemoteThumbnails,
-                record, downloadToken => item.IsVideo
+            Task<Stream?> OpenSource(CancellationToken downloadToken) => item.IsVideo
                     ? _gateway is IMediaAssetGateway media
                         ? media.OpenVideoThumbnailAsync(item.MediaId, cancellationToken: downloadToken)
                         : Task.FromResult<Stream?>(null)
-                    : _gateway.OpenThumbnailAsync(item.MediaId, downloadToken), work.Stop.Token,
-                prefetch: !Volatile.Read(ref work.Visible));
+                    : _gateway.OpenThumbnailAsync(item.MediaId, downloadToken);
+            if (!Volatile.Read(ref work.Visible))
+            {
+                var path = await _services.RemoteThumbnails.GetOrDownloadAsync(
+                    record, OpenSource, work.Stop.Token, prefetch: true);
+                if (path is not null) _warmedThumbnails.Add(item);
+                else _thumbnailRetries.RecordFailure(item.Id, DateTimeOffset.UtcNow);
+                return;
+            }
+            var image = await Picer.App.Services.ThumbnailBitmapLoader.LoadRemoteAsync(
+                _services.RemoteThumbnails, record, OpenSource, work.Stop.Token);
             work.Stop.Token.ThrowIfCancellationRequested();
             if (image is null) { _thumbnailRetries.RecordFailure(item.Id, DateTimeOffset.UtcNow); return; }
             item.Thumbnail = image;
@@ -246,9 +257,18 @@ public partial class ServiceBrowseViewModel : ObservableObject
             trace.Mark(work.Stop.IsCancellationRequested ? "cancelled" : item.HasThumbnail ? "completed" : "empty");
             _thumbnailLoads.Remove(item);
             item.IsThumbnailLoading = false;
-            if (work.Visible && work.Stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            if (work.Visible && !item.HasThumbnail && !cancellationToken.IsCancellationRequested)
                 _ = LoadThumbnailAsync(item, cancellationToken);
         }
+    }
+
+    private bool IsCached(ServicePhotoItem item)
+    {
+        if (_warmedThumbnails.Contains(item)) return true;
+        if (!_thumbnailCacheChecked.Add(item)) return false;
+        var cached = _services.RemoteThumbnails.TryGet(new ImageRecord { Id = item.Id, ContentSha256 = item.Sha256 }) is not null;
+        if (cached) _warmedThumbnails.Add(item);
+        return cached;
     }
 }
 

@@ -41,7 +41,12 @@ public partial class ServiceBrowseViewModel
         _thumbnailPageCts?.Cancel();
         _thumbnailPageCts?.Dispose();
         _thumbnailPageCts = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token, _browseLifetime.Token);
-        Items.Clear(); TotalCount = 0; IsBusy = false;
+        Items.Clear();
+        _warmedThumbnails.Clear();
+        _thumbnailCacheChecked.Clear();
+        _deferredThumbnails.Clear();
+        TotalCount = 0;
+        IsBusy = false;
         try
         {
             _ = LoadSourcesAndTreeAsync(session);

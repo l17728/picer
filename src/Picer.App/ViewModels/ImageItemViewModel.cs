@@ -21,6 +21,9 @@ public partial class ImageItemViewModel : ObservableObject
     private readonly Func<VideoRecord, CancellationToken, Task<string?>>? _videoPreviewLoader;
     private BitmapImage? _thumbnail;
     private bool _isLoadingThumbnail;
+    private bool _isWarmingThumbnail;
+    private int _thumbnailCacheState;
+    private CancellationTokenSource? _thumbnailWarmCts;
     private bool _thumbnailPrefetch;
     private bool _thumbnailPaused;
     private readonly Picer.Core.Gateway.ThumbnailRetryTracker _thumbnailRetries = new();
@@ -132,6 +135,20 @@ public partial class ImageItemViewModel : ObservableObject
 
     public bool HasThumbnail => _thumbnail is not null;
     public bool IsThumbnailLoading => _isLoadingThumbnail;
+    public bool IsThumbnailWarming => Volatile.Read(ref _isWarmingThumbnail);
+    public bool IsThumbnailCached
+    {
+        get
+        {
+            if (_thumbnail is not null) return true;
+            if (!_services.ServiceMode) return false;
+            var state = Volatile.Read(ref _thumbnailCacheState);
+            if (state != 0) return state == 1;
+            var cached = _services.RemoteThumbnails.TryGet(_record) is not null;
+            Interlocked.CompareExchange(ref _thumbnailCacheState, cached ? 1 : 2, 0);
+            return Volatile.Read(ref _thumbnailCacheState) == 1;
+        }
+    }
 
     internal void ReusePhotoThumbnail(ImageItemViewModel previous)
     {
@@ -181,6 +198,17 @@ public partial class ImageItemViewModel : ObservableObject
     /// <summary>Starts a best-effort background load for the next viewport.</summary>
     public void PrefetchThumbnail()
     {
+        if (_services.ServiceMode)
+        {
+            if (_thumbnail is null && !_isLoadingThumbnail && !_isWarmingThumbnail && CanRetryThumbnail)
+            {
+                _thumbnailWarmCts?.Dispose();
+                _thumbnailWarmCts = CancellationTokenSource.CreateLinkedTokenSource(_pageCancellation);
+                Volatile.Write(ref _isWarmingThumbnail, true);
+                _ = WarmRemoteThumbnailAsync(_thumbnailWarmCts);
+            }
+            return;
+        }
         if (_thumbnail is null && !_isLoadingThumbnail && CanRetryThumbnail)
         {
             _thumbnailPaused = false;
@@ -189,7 +217,49 @@ public partial class ImageItemViewModel : ObservableObject
         }
     }
 
-    public void CancelThumbnailPrefetch() { if (Volatile.Read(ref _thumbnailPrefetch)) _thumbnailCts?.Cancel(); }
+    public void CancelThumbnailPrefetch()
+    {
+        if (Volatile.Read(ref _thumbnailPrefetch)) _thumbnailCts?.Cancel();
+        _thumbnailWarmCts?.Cancel();
+    }
+
+    private async Task WarmRemoteThumbnailAsync(CancellationTokenSource owner)
+    {
+        try
+        {
+            Task<Stream?> OpenRemote(CancellationToken token) => !IsVideo
+                ? _services.Gateway.OpenThumbnailAsync(_record.Id, token)
+                : _services.Gateway is Picer.Core.Gateway.IMediaAssetGateway media && VideoRecord is { } videoRecord
+                    ? media.OpenVideoThumbnailAsync(videoRecord.Id, cancellationToken: token)
+                    : Task.FromResult<Stream?>(null);
+            var cached = await _services.RemoteThumbnails.GetOrDownloadAsync(
+                _record, OpenRemote, owner.Token, prefetch: true).ConfigureAwait(false);
+            if (cached is null) _thumbnailRetries.RecordFailure(Id, DateTimeOffset.UtcNow);
+            else
+            {
+                Volatile.Write(ref _thumbnailCacheState, 1);
+                _thumbnailRetries.RecordSuccess(Id);
+            }
+        }
+        catch (OperationCanceledException) when (owner.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (!owner.IsCancellationRequested)
+            {
+                _thumbnailRetries.RecordFailure(Id, DateTimeOffset.UtcNow);
+                AppLogger.Info($"Thumbnail cache warm failed; errorType={exception.GetType().Name}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_thumbnailWarmCts, owner))
+            {
+                _thumbnailWarmCts = null;
+                Volatile.Write(ref _isWarmingThumbnail, false);
+            }
+            owner.Dispose();
+        }
+    }
 
     public void PauseThumbnailLoad()
     {

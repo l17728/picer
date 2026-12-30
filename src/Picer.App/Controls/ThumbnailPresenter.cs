@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using System.Collections.Specialized;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -9,6 +12,8 @@ namespace Picer.App.Controls;
 /// <summary>Adapts an image to the same cache, scheduler, decoder and retry policy as PhotoGrid.</summary>
 public static class ThumbnailPresenter
 {
+    private static readonly ConditionalWeakTable<ItemsControl, WindowPrefetch> WindowPrefetchers = new();
+
     public static readonly DependencyProperty PathProperty = DependencyProperty.RegisterAttached(
         "Path", typeof(string), typeof(ThumbnailPresenter), new PropertyMetadata(null, PathChanged));
     public static void SetPath(DependencyObject target, string? value) => target.SetValue(PathProperty, value);
@@ -28,6 +33,111 @@ public static class ThumbnailPresenter
         if (image.GetValue(StateProperty) is Presentation previous) previous.Dispose();
         image.Source = null;
         image.SetValue(StateProperty, args.NewValue is ImageItemViewModel item ? new Presentation(image, item) : null);
+    }
+
+    private static void ScheduleWindowPrefetch(Image image)
+    {
+        if (!AppServices.ServiceMode || FindItemsControl(image) is not { } owner) return;
+        WindowPrefetchers.GetValue(owner, value => new WindowPrefetch(value)).Schedule();
+    }
+
+    private static ItemsControl? FindItemsControl(DependencyObject element)
+    {
+        for (DependencyObject? current = element; current is not null; current = ParentOf(current))
+            if (current is ItemsControl items) return items;
+        return null;
+    }
+
+    private static DependencyObject? ParentOf(DependencyObject element) =>
+        element is FrameworkElement framework && framework.Parent is { } parent
+            ? parent
+            : System.Windows.Media.VisualTreeHelper.GetParent(element);
+
+    private sealed class WindowPrefetch
+    {
+        private readonly ItemsControl _owner;
+        private readonly HashSet<ImageItemViewModel> _tracked = [];
+        private Task? _worker;
+        private long _lastRequestTicks;
+
+        public WindowPrefetch(ItemsControl owner)
+        {
+            _owner = owner;
+            _owner.Loaded += OwnerLoaded;
+            _owner.Unloaded += OwnerUnloaded;
+            _owner.IsVisibleChanged += OwnerVisibilityChanged;
+            if (_owner.Items is INotifyCollectionChanged changes) changes.CollectionChanged += ItemsChanged;
+        }
+
+        public void Schedule()
+        {
+            Volatile.Write(ref _lastRequestTicks, DateTime.UtcNow.Ticks);
+            if (_worker is null || _worker.IsCompleted) _worker = WarmWindowAsync();
+        }
+
+        private void ItemsChanged(object? sender, NotifyCollectionChangedEventArgs args) => Schedule();
+        private void OwnerLoaded(object sender, RoutedEventArgs args) => Schedule();
+        private void OwnerVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (_owner.IsVisible) Schedule();
+            else CancelWindow();
+        }
+        private void OwnerUnloaded(object sender, RoutedEventArgs args) => CancelWindow();
+
+        private void CancelWindow()
+        {
+            foreach (var item in _tracked) item.CancelThumbnailPrefetch();
+            _tracked.Clear();
+        }
+
+        private async Task WarmWindowAsync()
+        {
+            try
+            {
+                await Task.Delay(750);
+                while (_owner.IsLoaded && _owner.IsVisible)
+                {
+                    var idleDeadline = Volatile.Read(ref _lastRequestTicks) + TimeSpan.TicksPerMillisecond * 750;
+                    var remaining = idleDeadline - DateTime.UtcNow.Ticks;
+                    if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }
+
+                    var items = _owner.Items.Cast<object>().Select(GetPreview).Where(item => item is not null)
+                        .Cast<ImageItemViewModel>().Distinct().ToArray();
+                    var current = items.ToHashSet();
+                    foreach (var item in _tracked.Where(item => !current.Contains(item)).ToArray())
+                    {
+                        item.CancelThumbnailPrefetch();
+                        _tracked.Remove(item);
+                    }
+                    _tracked.UnionWith(current);
+
+                    var inFlight = items.Count(item => item.IsThumbnailLoading || item.IsThumbnailWarming);
+                    var capacity = Math.Max(0, 8 - inFlight);
+                    foreach (var item in items.Where(item => !item.HasThumbnail && !item.IsThumbnailCached
+                                 && !item.IsThumbnailLoading && !item.IsThumbnailWarming && item.CanRetryThumbnail)
+                             .Take(capacity))
+                        item.PrefetchThumbnail();
+
+                    var unfinished = items.Any(item => !item.HasThumbnail && !item.IsThumbnailCached);
+                    if (!unfinished) return;
+                    await Task.Delay(TimeSpan.FromMilliseconds(inFlight >= 8 ? 250 : 100));
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                _worker = null;
+                if (_owner.IsLoaded && _owner.IsVisible && _tracked.Any(item => !item.HasThumbnail && !item.IsThumbnailCached))
+                    Schedule();
+            }
+        }
+
+        private static ImageItemViewModel? GetPreview(object value)
+        {
+            if (value is ImageItemViewModel image) return image;
+            try { return value.GetType().GetProperty("Preview", BindingFlags.Instance | BindingFlags.Public)?.GetValue(value) as ImageItemViewModel; }
+            catch (TargetInvocationException) { return null; }
+        }
     }
 
     private sealed class Presentation : IDisposable
@@ -58,6 +168,7 @@ public static class ThumbnailPresenter
         private void Update()
         {
             if (!_image.IsLoaded || !_image.IsVisible) { Stop(); return; }
+            ScheduleWindowPrefetch(_image);
             if (!_subscribed) { _item.PropertyChanged += Changed; _subscribed = true; }
             if (_item.HasThumbnail) { _image.Source = _item.Thumbnail; _retry.Stop(); }
             else { _item.EnsureThumbnailLoad(); _retry.Start(); }

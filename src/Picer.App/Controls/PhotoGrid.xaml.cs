@@ -84,11 +84,16 @@ public partial class PhotoGrid : UserControl
         InitializeComponent();
         Unloaded += PhotoGrid_Unloaded;
         Loaded += PhotoGrid_Loaded;
+        IsVisibleChanged += PhotoGrid_IsVisibleChanged;
     }
     private static void OnItemsSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var grid = (PhotoGrid)d;
+        foreach (var item in grid._prefetchItems) item.CancelThumbnailPrefetch();
+        foreach (var item in grid.List.Items.OfType<ImageItemViewModel>()) item.CancelThumbnailPrefetch();
+        grid._prefetchItems.Clear();
         grid._deferredItems.Clear();
+        grid._visibleItems.Clear();
         if (grid._itemsNotifier is not null) grid._itemsNotifier.CollectionChanged -= grid.Items_CollectionChanged;
         grid._itemsNotifier = e.NewValue as INotifyCollectionChanged;
         if (grid._itemsNotifier is not null) grid._itemsNotifier.CollectionChanged += grid.Items_CollectionChanged;
@@ -116,12 +121,7 @@ public partial class PhotoGrid : UserControl
         foreach (var item in visibleNow) item.EnsureThumbnailLoad();
         foreach (var item in _prefetchItems.ToArray())
         {
-            if (!visibleNow.Contains(item))
-            {
-                if (!item.HasThumbnail) _deferredItems.Add(item);
-                item.CancelThumbnailPrefetch();
-            }
-            if (!item.IsThumbnailLoading || visibleNow.Contains(item)) _prefetchItems.Remove(item);
+            if (!item.IsThumbnailLoading && !item.IsThumbnailWarming) _prefetchItems.Remove(item);
         }
         Volatile.Write(ref _lastPrefetchRequestTicks, DateTime.UtcNow.Ticks);
         var now = DateTime.UtcNow.Ticks;
@@ -154,15 +154,17 @@ public partial class PhotoGrid : UserControl
                 if (range.First >= 0)
                     for (var index = range.First; index <= range.Last && index < List.Items.Count; index++)
                         if (List.Items[index] is ImageItemViewModel item) visible.Add(item);
-                var near = _lookahead.Near(range.First, range.Last, all.Length).Select(i => all[i]);
+                var restOfWindow = _lookahead.All(range.First, range.Last, all.Length).Select(index => all[index]);
                 if (_deferredItems.Count > 0)
                 {
                     var currentItems = all.ToHashSet();
                     _deferredItems.RemoveWhere(item => item.HasThumbnail || !currentItems.Contains(item));
                 }
-                var ordered = visible.Concat(near).Concat(_deferredItems).Distinct().ToArray();
-                var available = Math.Max(0, 8 - ordered.Count(item => item.IsThumbnailLoading));
-                var pending = ordered.Where(item => !item.HasThumbnail && !item.IsThumbnailLoading && item.CanRetryThumbnail).Take(available).ToArray();
+                var ordered = visible.Concat(restOfWindow).Concat(_deferredItems).Distinct().ToArray();
+                var available = Math.Max(0, 8 - ordered.Count(item => item.IsThumbnailLoading || item.IsThumbnailWarming));
+                var pending = ordered.Where(item => !item.HasThumbnail && !item.IsThumbnailLoading
+                    && !item.IsThumbnailWarming && item.CanRetryThumbnail && !item.IsThumbnailCached)
+                    .Take(available).ToArray();
                 var batchNow = DateTime.UtcNow.Ticks;
                 if (batchNow - Volatile.Read(ref _lastPrefetchBatchLogTicks) > TimeSpan.TicksPerSecond)
                 {
@@ -171,8 +173,8 @@ public partial class PhotoGrid : UserControl
                 }
                 if (pending.Length == 0)
                 {
-                    if (ordered.Any(item => item.IsThumbnailLoading)) { await Task.Delay(80); continue; }
-                    if (ordered.Any(item => !item.HasThumbnail)) { await Task.Delay(250); continue; }
+                    if (ordered.Any(item => item.IsThumbnailLoading || item.IsThumbnailWarming)) { await Task.Delay(80); continue; }
+                    if (ordered.Any(item => !item.HasThumbnail && !item.IsThumbnailCached)) { await Task.Delay(250); continue; }
                     return;
                 }
                 foreach (var item in pending)
@@ -309,8 +311,21 @@ public partial class PhotoGrid : UserControl
     {
         Volatile.Write(ref _lastPrefetchRequestTicks, 0);
         foreach (var item in _prefetchItems) item.CancelThumbnailPrefetch();
+        foreach (var item in List.Items.OfType<ImageItemViewModel>()) item.CancelThumbnailPrefetch();
         _prefetchItems.Clear();
         foreach (var item in _visibleItems) item.PauseThumbnailLoad();
+        _visibleItems.Clear();
+        _deferredItems.Clear();
+    }
+
+    private void PhotoGrid_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (IsVisible) { ScheduleGreedyPrefetch(); return; }
+        Volatile.Write(ref _lastPrefetchRequestTicks, 0);
+        foreach (var item in _prefetchItems) item.CancelThumbnailPrefetch();
+        foreach (var item in List.Items.OfType<ImageItemViewModel>()) item.CancelThumbnailPrefetch();
+        foreach (var item in _visibleItems) item.PauseThumbnailLoad();
+        _prefetchItems.Clear();
         _visibleItems.Clear();
         _deferredItems.Clear();
     }
