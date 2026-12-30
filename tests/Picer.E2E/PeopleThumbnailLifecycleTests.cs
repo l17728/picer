@@ -7,6 +7,7 @@ using Picer.App.ViewModels;
 using Picer.App.Services;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
+using Picer.Core.Models;
 using Picer.Core.People;
 using Picer.Core.Vision;
 
