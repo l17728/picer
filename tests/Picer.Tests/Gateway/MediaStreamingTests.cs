@@ -462,11 +462,12 @@ public sealed class MediaStreamingTests
             Assert.Equal(HttpStatusCode.PartialContent, response.StatusCode);
             Assert.Equal(expected, await response.Content.ReadAsByteArrayAsync());
         }
-        Assert.Equal(8, agent.BytesRead);
         Assert.Throws<IOException>(() => File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None));
         using (var gateway = new HttpIndexGateway(fixture.BaseUrl, "picer-test-token", fixture.SpkiPin))
             await gateway.ManageMediaLeaseAsync(etag, true);
         await agent.WaitForIdleAsync();
+        // The final byte counter is published by the sender after the client receives the range.
+        Assert.Equal(8, agent.BytesRead);
         agent.Release(etag);
         using var writable = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None);
         Assert.Equal(80L * 1024 * 1024, writable.Length);
