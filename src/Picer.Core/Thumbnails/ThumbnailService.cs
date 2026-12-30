@@ -22,6 +22,10 @@ public sealed class ThumbnailService : IDisposable
     public string CacheDir => _cacheDir;
 
     public async Task<byte[]> GetAgentThumbnailAsync(long imageId, string version, Func<CancellationToken, Task<byte[]>> fetch, CancellationToken token)
+        => (await GetOptionalAgentThumbnailAsync(imageId, version, async ct => await fetch(ct).ConfigureAwait(false), token).ConfigureAwait(false))!;
+
+    public async Task<byte[]?> GetOptionalAgentThumbnailAsync(long imageId, string version,
+        Func<CancellationToken, Task<byte[]?>> fetch, CancellationToken token)
     {
         var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(version)));
         var path = Path.Combine(_cacheDir, $"{imageId}.agent-{digest}.v{CacheVersion}.jpg");
@@ -39,6 +43,7 @@ public sealed class ThumbnailService : IDisposable
 
         var bytes = await fetch(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        if (bytes is null) return null;
         if (bytes.Length < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) throw new InvalidDataException("thumbnail_jpeg_invalid");
         try
         {

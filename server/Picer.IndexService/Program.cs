@@ -17,6 +17,7 @@ if (args.Length > 0)
     }
     return;
 }
+using var previewMonitor = FacePreviewMetrics.StartMonitor();
 var port = int.TryParse(Environment.GetEnvironmentVariable("PICER_INDEX_SERVICE_PORT"), out var parsedPort) ? parsedPort : 8445;
 var publicOrigin = Environment.GetEnvironmentVariable("PICER_INDEX_PUBLIC_ORIGIN");
 if (!string.IsNullOrWhiteSpace(publicOrigin))

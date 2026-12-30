@@ -743,7 +743,9 @@ public static class IndexServiceHost
             }
         }
         var agents = new AgentConnectionRegistry(journal, savedServiceConfig, isolatedSpace);
-        var mediaPreviews = new MediaPreviewCache();
+        var smallHost = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes <= 3L * 1024 * 1024 * 1024;
+        var mediaPreviews = new MediaPreviewCache((smallHost ? 16L : 64L) * 1024 * 1024);
+        var faceCrops = new SemaphoreSlim(smallHost ? 1 : 3);
         handlers.AgentPhotoPreview = (image, agentId, size, ct) =>
         {
             var key = $"photo:{agentId}:{image.Sha256 ?? image.Path}:{image.FileSize}:{image.ModifiedUtc.Ticks}:{size}";
@@ -1108,15 +1110,27 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
             {
                 agentId, image.Path, image.Sha256, image.FileSize, image.ModifiedUtc, box.X, box.Y, box.Width, box.Height
             });
-            var thumbnail = await mediaPreviews.GetOptionalAsync(faceKey, async token =>
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var sourceKind = "memory";
+            using var request = FacePreviewMetrics.Begin();
+            var thumbnail = await mediaPreviews.GetOptionalAsync(faceKey, token =>
             {
+                sourceKind = "disk";
+                return thumbnails.GetOptionalAgentThumbnailAsync(imageId, faceKey, GenerateAsync, token);
+            }, cancellationToken);
+            request.Complete(sourceKind, thumbnail?.Length ?? 0, started);
+            return thumbnail is null ? Results.NotFound() : Results.File(thumbnail, "image/jpeg");
+
+            async Task<byte[]?> GenerateAsync(CancellationToken token)
+            {
+                sourceKind = "crop";
                 Stream? original = File.Exists(image.Path) ? File.OpenRead(image.Path) : null;
                 if (original is null)
                 {
                     try
                     {
                         var cropped = await agents.RequestPreviewAsync(agentId, IndexApiHandlers.NormalizeAgentPath(image.Path), 1600, token, box);
-                        if (cropped is { Length: > 0 }) return cropped;
+                        if (cropped is { Length: > 0 }) { sourceKind = "agent"; return cropped; }
                     }
                     catch (Exception error) when (error is IOException or WebSocketException or TimeoutException)
                     {
@@ -1129,10 +1143,14 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
                     original = new MemoryStream(bytes, writable: false);
                 }
                 await using var source = original;
-                using var crop = FaceThumbnailCropper.Crop(source, box, token);
-                return crop?.ToArray();
-            }, cancellationToken);
-            return thumbnail is null ? Results.NotFound() : Results.File(thumbnail, "image/jpeg");
+                await faceCrops.WaitAsync(token);
+                try
+                {
+                    using var crop = FaceThumbnailCropper.Crop(source, box, token);
+                    return crop?.ToArray();
+                }
+                finally { faceCrops.Release(); }
+            }
         });
         app.MapGet("/api/gateway/v1/video-thumbs/{id:long}", async (long id, string? agentId, HttpContext context, CancellationToken cancellationToken) =>
         {

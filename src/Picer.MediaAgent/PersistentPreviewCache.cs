@@ -7,6 +7,8 @@ namespace Picer.MediaAgent;
 internal sealed class PersistentPreviewCache
 {
     private const long MaxBytes = 512L * 1024 * 1024;
+    private readonly object _trimLock = new();
+    private long _freeBeforeTrim;
     private readonly string _root = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Picer", "media-agent", "previews");
@@ -39,7 +41,12 @@ internal sealed class PersistentPreviewCache
             var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".part";
             File.WriteAllBytes(temporary, bytes.ToArray());
             File.Move(temporary, destination, overwrite: false);
-            Trim();
+            // Reserve space in batches instead of sorting every file per photo.
+            lock (_trimLock)
+            {
+                _freeBeforeTrim -= bytes.Length;
+                if (_freeBeforeTrim <= 0) Trim();
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -52,10 +59,11 @@ internal sealed class PersistentPreviewCache
         long total = files.Sum(file => file.Length);
         foreach (var file in files)
         {
-            if (total <= MaxBytes) break;
-            try { total -= file.Length; file.Delete(); } catch (IOException) { }
+            if (total <= MaxBytes - 16L * 1024 * 1024) break;
+            try { var length = file.Length; file.Delete(); total -= length; } catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+        _freeBeforeTrim = Math.Min(16L * 1024 * 1024, MaxBytes - total);
     }
 
     private static string Key(string path, int size, long length, DateTime lastWriteUtc)

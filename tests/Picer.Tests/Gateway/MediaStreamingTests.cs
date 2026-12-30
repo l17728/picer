@@ -634,6 +634,30 @@ public sealed class MediaStreamingTests
     }
 
     [Fact]
+    public async Task FaceCacheSurvivesRestartWithoutCachingMissingCropsAndPurgesByImage()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            byte[] jpeg = [0xff, 0xd8, 1, 2, 3, 4, 0xff, 0xd9];
+            using (var cache = new Picer.Core.Thumbnails.ThumbnailService(root.FullName, cipher: new Picer.Core.Security.MediaFileCipher(key)))
+            {
+                Assert.Null(await cache.GetOptionalAgentThumbnailAsync(7, "face-a", _ => Task.FromResult<byte[]?>(null), default));
+                Assert.Empty(root.GetFiles());
+                await cache.GetOptionalAgentThumbnailAsync(7, "face-a", _ => Task.FromResult<byte[]?>(jpeg), default);
+                Assert.False(File.ReadAllBytes(root.GetFiles().Single().FullName).SequenceEqual(jpeg));
+            }
+            using var restarted = new Picer.Core.Thumbnails.ThumbnailService(root.FullName, cipher: new Picer.Core.Security.MediaFileCipher(key));
+            Assert.Equal(jpeg, await restarted.GetOptionalAgentThumbnailAsync(7, "face-a", _ => throw new InvalidOperationException(), default));
+            Assert.Null(await restarted.GetOptionalAgentThumbnailAsync(7, "face-b", _ => Task.FromResult<byte[]?>(null), default));
+            restarted.Delete(7);
+            Assert.Empty(root.GetFiles());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task PreviewCache_EvictsOldBlocksWithinCapacity()
     {
         var cache = new MediaPreviewCache(2 * MediaWire.BlockSize);
