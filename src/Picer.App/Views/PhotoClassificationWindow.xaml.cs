@@ -360,13 +360,9 @@ public partial class PhotoClassificationWindow : Window
             var record = identity is { } identityRecord
                 ? identityRecord
                 : new ImageRecord { Id = row.ImageId, Path = row.Path };
-            var path = AppServices.RemoteThumbnails.TryGet(record) ?? await AppServices.RemoteThumbnails.GetOrDownloadAsync(
+            var bitmap = await ThumbnailBitmapLoader.LoadRemoteAsync(AppServices.RemoteThumbnails,
                 record, token => AppServices.Gateway.OpenThumbnailAsync(row.ImageId, token), _previewCancellation.Token);
-            if (path is not null && File.Exists(path))
-            {
-                row.PreviewPath = path;
-                image.Source = LoadPreview(AppServices.RemoteThumbnails.OpenReadPath(path));
-            }
+            if (bitmap is not null && ReferenceEquals(image.DataContext, row)) image.Source = bitmap;
         }
         catch (OperationCanceledException) { }
         catch (HttpRequestException) { }
@@ -374,10 +370,6 @@ public partial class PhotoClassificationWindow : Window
         finally { row.PreviewLoading = false; }
     }
 
-    private static BitmapImage LoadPreview(Stream source)
-    {
-        return ThumbnailBitmapLoader.Load(source);
-    }
 
     private async void Confirm_Click(object sender, RoutedEventArgs e) =>
         await ApplySelectedAsync("确认", "confirm", row => AppServices.VisualConceptRepository.Confirm(row.ImageId, row.ConceptId), sameConcept: true);

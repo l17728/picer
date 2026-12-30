@@ -233,40 +233,26 @@ public partial class ImageItemViewModel : ObservableObject
                 _previewPath = await _videoPreviewLoader(video, cts.Token);
                 imagePaths = await Task.Run(GetImagePaths, cts.Token);
             }
-            if (imagePaths.Count == 0 && !IsVideo && _services.ServiceMode)
-            {
-                var cachedPath = _services.RemoteThumbnails.TryGet(_record);
-                var path = cachedPath ?? await _services.RemoteThumbnails.GetOrDownloadAsync(
-                    _record,
-                    downloadToken => _services.Gateway.OpenThumbnailAsync(_record.Id, downloadToken),
-                    cts.Token, prefetch: Volatile.Read(ref _thumbnailPrefetch));
-                if (path is not null) { persistent = path; imagePaths = new[] { path }; }
-            }
-            if (imagePaths.Count == 0 && IsVideo && _services.ServiceMode &&
-                _services.Gateway is Picer.Core.Gateway.IMediaAssetGateway mediaGateway && VideoRecord is { } remoteVideo)
-            {
-                var path = await _services.RemoteThumbnails.GetOrDownloadAsync(_record,
-                    token => mediaGateway.OpenVideoThumbnailAsync(remoteVideo.Id, cancellationToken: token),
-                    cts.Token, prefetch: Volatile.Read(ref _thumbnailPrefetch));
-                if (path is not null) { persistent = path; imagePaths = new[] { path }; }
-            }
-            if (imagePaths.Count == 0)
-                return;
-            var bi = await Task.Run(() =>
+            Task<Stream?> OpenRemote(CancellationToken token) => !IsVideo
+                ? _services.Gateway.OpenThumbnailAsync(_record.Id, token)
+                : _services.Gateway is Picer.Core.Gateway.IMediaAssetGateway media && VideoRecord is { } videoRecord
+                    ? media.OpenVideoThumbnailAsync(videoRecord.Id, cancellationToken: token)
+                    : Task.FromResult<Stream?>(null);
+            var bi = _services.ServiceMode && (persistent is not null || imagePaths.Count == 0)
+                ? await Picer.App.Services.ThumbnailBitmapLoader.LoadRemoteAsync(_services.RemoteThumbnails, _record,
+                    OpenRemote, cts.Token, prefetch: Volatile.Read(ref _thumbnailPrefetch))
+                : await Task.Run(() =>
             {
                 cts.Token.ThrowIfCancellationRequested();
                 foreach (var imagePath in imagePaths)
                 {
                     try
                     {
-                        return imagePath == persistent && _services.ServiceMode
-                            ? Picer.App.Services.ThumbnailBitmapLoader.Load(_services.RemoteThumbnails.OpenReadPath(imagePath))
-                            : Picer.App.Services.ThumbnailBitmapLoader.Load(imagePath);
+                        return Picer.App.Services.ThumbnailBitmapLoader.Load(imagePath);
                     }
                     catch (Exception exception)
                     {
                         trace.Failure(exception);
-                        if (imagePath == persistent) _services.RemoteThumbnails.Invalidate(_record);
                     }
                 }
                 return null;

@@ -63,6 +63,7 @@ public sealed partial class HttpIndexGateway
                 trace.Mark("headers", response.Content.Headers.ContentLength ?? 0, (int)response.StatusCode);
                 return response;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { trace.Mark("canceled"); throw; }
             catch (Exception exception) { trace.Failure(exception); throw; }
         }, token, operation);
     public async Task<Stream?> OpenPreviewAsync(long id, CancellationToken token = default)

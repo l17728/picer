@@ -1113,6 +1113,16 @@ async function load(){const [c,g]=await Promise.all([fetch('/api/service/v1/capa
                 Stream? original = File.Exists(image.Path) ? File.OpenRead(image.Path) : null;
                 if (original is null)
                 {
+                    try
+                    {
+                        var cropped = await agents.RequestPreviewAsync(agentId, IndexApiHandlers.NormalizeAgentPath(image.Path), 1600, token, box);
+                        if (cropped is { Length: > 0 }) return cropped;
+                    }
+                    catch (Exception error) when (error is IOException or WebSocketException or TimeoutException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        AppLogger.Info($"Face preview fallback; errorType={error.GetType().Name}");
+                    }
                     var key = $"photo:{agentId}:{image.Sha256 ?? image.Path}:{image.FileSize}:{image.ModifiedUtc.Ticks}:1600";
                     var bytes = await mediaPreviews.GetAsync(key, previewToken => MediaAssetResults.PreviewAsync(
                         agents, agentId, IndexApiHandlers.NormalizeAgentPath(image.Path), 1600, previewToken), token);

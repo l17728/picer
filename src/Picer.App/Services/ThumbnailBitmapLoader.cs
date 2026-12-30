@@ -7,13 +7,32 @@ internal static class ThumbnailBitmapLoader
 {
     public static async Task<BitmapImage?> LoadRemoteAsync(Picer.Core.Gateway.RemoteThumbnailCache cache,
         Picer.Core.Models.ImageRecord record, Func<CancellationToken, Task<Stream?>> source,
-        CancellationToken token, bool prefetch = false)
+        CancellationToken token, bool prefetch = false, TimeSpan deferMiss = default)
     {
-        var path = cache.TryGet(record) ?? await cache.GetOrDownloadAsync(record, source, token, prefetch);
-        if (path is null) return null;
-        try { return await Task.Run(() => Load(cache.OpenReadPath(path)), token); }
-        catch (OperationCanceledException) { throw; }
-        catch { cache.Invalidate(record); throw; }
+        using var trace = new Picer.Core.Logging.MediaReadTrace("thumbnail-bitmap");
+        var cached = cache.TryGet(record);
+        trace.Mark(cached is null ? "miss" : "disk_hit");
+        if (cached is null && deferMiss > TimeSpan.Zero)
+            await Task.Delay(deferMiss, token).ConfigureAwait(false);
+        for (var attempt = 0; ; attempt++)
+        {
+            var path = cached ?? await cache.GetOrDownloadAsync(record, source, token, prefetch).ConfigureAwait(false);
+            if (path is null) return null;
+            try
+            {
+                var image = await Task.Run(() => Load(cache.OpenReadPath(path)), token).ConfigureAwait(false);
+                trace.Mark("decoded");
+                return image;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                cache.Invalidate(record);
+                if (attempt > 0 || cached is null) throw;
+                trace.Mark("invalidated");
+                cached = null;
+            }
+        }
     }
     public static BitmapImage Load(string path)
     {

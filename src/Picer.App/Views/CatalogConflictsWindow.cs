@@ -15,7 +15,7 @@ namespace Picer.App.Views;
 
 public sealed class CatalogConflictsWindow : Window
 {
-    private static readonly Lazy<RemoteThumbnailCache> ReviewCache = new(() => new(Path.Combine(AppPaths.DataRoot, "review-thumbs")));
+    internal static readonly Lazy<RemoteThumbnailCache> ReviewCache = new(() => new(Path.Combine(AppPaths.DataRoot, "review-thumbs")));
     private readonly bool _remote;
     private readonly HttpClient? _client;
     private readonly CancellationTokenSource _stop=new();

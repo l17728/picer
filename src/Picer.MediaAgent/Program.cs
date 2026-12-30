@@ -87,6 +87,7 @@ internal sealed partial class AgentApplication : IDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _taskRequests = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _runtimeConfig = new(StringComparer.OrdinalIgnoreCase);
     private readonly PersistentPreviewCache _persistentPreviews = new();
+    private readonly SemaphoreSlim _previewSlots = new(2, 2);
     // Keep the local model transport warm across requests. The model process is
     // resident; only the request body and response stream are per invocation.
     private readonly HttpClient _modelClient = new(new SocketsHttpHandler
@@ -311,7 +312,7 @@ internal sealed partial class AgentApplication : IDisposable
                     break;
                 case "media.preview":
                     requests.RemoveAll(task => task.IsCompleted);
-                    requests.Add(ServePreviewAsync(socket, root, cancellationToken));
+                    requests.Add(ServePreviewAsync(socket, root.Clone(), cancellationToken));
                     break;
                 case "ai.open":
                     requests.RemoveAll(task => task.IsCompleted);
@@ -355,7 +356,7 @@ internal sealed partial class AgentApplication : IDisposable
 
     private string[] BuildCapabilities()
     {
-        if (_readOnlyMedia) return ["originalRead", "videoRead", "range", MediaWire.Capability, MediaWire.ReuseCapability, MediaWire.PreviewCapability];
+        if (_readOnlyMedia) return ["originalRead", "videoRead", "range", MediaWire.Capability, MediaWire.ReuseCapability, MediaWire.PreviewCapability, MediaWire.FacePreviewCapability];
         var capabilities = new List<string> { "originalRead", "videoRead", "range", "ai.proxy", "directory.media", Picer.Core.Gateway.MediaWire.Capability, Picer.Core.Gateway.MediaWire.ReuseCapability, Picer.Core.Gateway.MediaWire.AnalysisInputCapability, Picer.Core.Gateway.MediaWire.PreviewCapability };
         capabilities.Add(Picer.Core.Indexing.MediaConsistencyVerifier.Capability);
         var ffmpeg = Setting("PICER_FFMPEG_PATH");
@@ -375,6 +376,7 @@ internal sealed partial class AgentApplication : IDisposable
                 capabilities.AddRange(["face.detect", "face.embed", "video.people"]);
             if (TrainingEndpoint() is not null) capabilities.Add("training.proxy");
             if (ClipEndpoint() is not null) capabilities.AddRange(["clip.embed", "clip.text", "clip.text.batch", "clip.image"]);
+        capabilities.Add(MediaWire.FacePreviewCapability);
         return capabilities.ToArray();
     }
 
@@ -459,23 +461,50 @@ internal sealed partial class AgentApplication : IDisposable
             var fullPath = ResolveConfiguredPath(requestedPath);
             if (!_roots.Any(root => fullPath.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
                 throw new UnauthorizedAccessException("preview path is outside configured roots");
-            if (_persistentPreviews.TryGet(fullPath, size) is { Length: > 0 } cached)
+            var face = request.TryGetProperty("face", out var value) && value.ValueKind != JsonValueKind.Null
+                ? value.Deserialize<Picer.Core.Vision.NormalizedFaceBox>(DeviceAuthorization.Json) : null;
+            if (face is not null && (size != 1600 || face.Width <= 0 || face.Height <= 0))
+                throw new InvalidDataException("invalid_face_preview");
+            // Keep disk reads, decoding and encoding off the socket receive loop.
+            var hit = true;
+            var bytes = await Task.Run(async () =>
             {
-                await SendAsync(socket, new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String(cached) }, cancellationToken);
-                Log($"media preview cache hit; requestId={requestId}; size={size}; bytes={cached.Length}; elapsedMs={started.ElapsedMilliseconds}");
-                return;
-            }
-            using var input = File.OpenRead(fullPath);
-            using var image = RasterImage.Load(input);
-            if (image.Width > size || image.Height > size) image.ResizeToFit(size, size);
-            using var output = new MemoryStream();
-            image.StripMetadata(); image.SaveAsJpeg(output, 75);
-            var bytes = output.ToArray();
-            _persistentPreviews.Put(fullPath, size, bytes);
+                var info = new FileInfo(fullPath);
+                var key = $"persistent:{size}:{info.Length}:{info.LastWriteTimeUtc.Ticks}:{fullPath}";
+                var preview = await _mediaPreviews.GetAsync(key, async token =>
+                {
+                    if (_persistentPreviews.TryGet(fullPath, size) is { Length: > 0 } cached) return cached;
+                    hit = false;
+                    await _previewSlots.WaitAsync(token);
+                    try
+                    {
+                        using var input = File.OpenRead(fullPath);
+                        using var image = RasterImage.Load(input);
+                        if (image.Width > size || image.Height > size) image.ResizeToFit(size, size);
+                        using var output = new MemoryStream();
+                        image.StripMetadata();
+                        image.SaveAsJpeg(output, 75);
+                        var generated = output.ToArray();
+                        _persistentPreviews.Put(fullPath, size, generated);
+                        return generated;
+                    }
+                    finally { _previewSlots.Release(); }
+                }, cancellationToken);
+                if (face is null) return preview;
+                await _previewSlots.WaitAsync(cancellationToken);
+                try
+                {
+                    using var source = new MemoryStream(preview, writable: false);
+                    using var crop = Picer.Core.Vision.FaceThumbnailCropper.Crop(source, face, cancellationToken);
+                    return crop?.ToArray() ?? throw new InvalidDataException("face_crop_failed");
+                }
+                finally { _previewSlots.Release(); }
+            }, cancellationToken);
             await SendAsync(socket, new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String(bytes) }, cancellationToken);
-            Log($"media preview completed; requestId={requestId}; size={size}; bytes={output.Length}; elapsedMs={started.ElapsedMilliseconds}");
+            Log($"media preview {(hit ? "cache hit" : "completed")}; requestId={requestId}; size={size}; face={face is not null}; bytes={bytes.Length}; elapsedMs={started.ElapsedMilliseconds}");
         }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             Log($"media preview failed; requestId={requestId}; errorType={exception.GetType().Name}; elapsedMs={started.ElapsedMilliseconds}");
             await SendAsync(socket, new { type = "media.preview.response", requestId, error = exception.Message }, cancellationToken);

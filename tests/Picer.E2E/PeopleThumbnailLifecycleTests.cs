@@ -20,7 +20,8 @@ public sealed class PeopleThumbnailLifecycleTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void ThumbnailLoaderSurvivesCategoryChangesAndRespectsThePrefetchWindow(bool remote, bool prefetch)
+    [InlineData(true, false, true)]
+    public void ThumbnailLoaderSurvivesCategoryChangesAndRespectsThePrefetchWindow(bool remote, bool prefetch, bool scroll = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-people-lifecycle-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -46,6 +47,33 @@ public sealed class PeopleThumbnailLifecycleTests
                     using var viewModel = new PeopleViewModel(database, people, repository, null, thumbnails,
                         new FaceSuggestionEngine(repository, people), new UnknownFaceClusterer(repository), null, gateway,
                         new ClientServices { ServiceMode = remote, RemoteThumbnails = cache });
+                    if (scroll)
+                    {
+                        foreach (var id in Enumerable.Range(1, 8))
+                            viewModel.DisplayedFaces.Add(new(new(id, id, "unavailable-source.jpg", null, 0,
+                                new NormalizedFaceBox(0, 0, 1, 1), 1)));
+                        gateway!.Scroll = true;
+                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1, 2, 3, 4, 5, 6]);
+                        await WaitForAsync(() => viewModel.DisplayedFaces[6].HasThumbnail);
+                        Assert.True(viewModel.DisplayedFaces[0].IsThumbnailLoading);
+                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1, 2]);
+                        await WaitForAsync(() => viewModel.DisplayedFaces[1].HasThumbnail);
+                        Assert.Equal(2, gateway.Requested.Count(id => id == 2));
+                        viewModel.ScheduleDisplayedFaceThumbnails([7]);
+                        await WaitForAsync(() => viewModel.DisplayedFaces[7].HasThumbnail);
+                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1, 2]);
+                        await WaitForAsync(() => viewModel.DisplayedFaces.Take(3).All(face => face.HasThumbnail));
+                        Assert.Equal(2, gateway.Requested.Count(id => id == 1));
+                        Assert.Equal(2, gateway.Requested.Count(id => id == 3));
+                        return;
+
+                        static async Task WaitForAsync(Func<bool> ready)
+                        {
+                            var deadline = DateTime.UtcNow.AddSeconds(8);
+                            while (!ready() && DateTime.UtcNow < deadline) await Task.Delay(20);
+                            Assert.True(ready());
+                        }
+                    }
                     if (prefetch)
                     {
                         stage = "验证停滚后两屏预取";
@@ -103,13 +131,30 @@ public sealed class PeopleThumbnailLifecycleTests
     private sealed class RecoveringThumbnailGateway(bool failFirst) : IMediaAssetGateway
     {
         private int _requests;
+        public bool Scroll { get; set; }
         public ConcurrentQueue<long> Requested { get; } = new();
 
         public Task<Stream?> OpenFaceThumbnailAsync(long faceId, string? agentId = null, CancellationToken cancellationToken = default)
         {
             Requested.Enqueue(faceId);
+            if (Scroll)
+            {
+                if (Requested.Count(id => id == faceId) == 1)
+                {
+                    if (faceId == 1) return BlockAsync(cancellationToken);
+                    if (faceId is 2 or 3) return Task.FromException<Stream?>(new HttpRequestException("test", null,
+                        faceId == 2 ? System.Net.HttpStatusCode.Unauthorized : System.Net.HttpStatusCode.Forbidden));
+                }
+                return Task.FromResult<Stream?>(new MemoryStream(SampleImage));
+            }
             return Interlocked.Increment(ref _requests) == 1 && failFirst ? Task.FromException<Stream?>(new HttpRequestException())
                 : Task.FromResult<Stream?>(new MemoryStream(SampleImage));
+        }
+
+        private static async Task<Stream?> BlockAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return null;
         }
 
         public Task<Stream?> OpenVideoThumbnailAsync(long videoId, string? agentId = null, CancellationToken cancellationToken = default) =>

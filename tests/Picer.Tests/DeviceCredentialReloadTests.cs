@@ -22,18 +22,30 @@ public sealed class DeviceCredentialReloadTests
         response.EnsureSuccessStatusCode();
         Assert.Equal("rotated-test-access",handler.Access); Assert.Equal(1,handler.Count);
         Assert.Equal("rotated-test-access",client.Connection.Session!.AccessToken);
+        handler.Reject = () => persisted = persisted with { Session = persisted.Session! with { AccessToken = "replacement" } };
+        using var thumbnail = await client.SpaceClient.GetAsync("api/gateway/v1/face-thumbs/1");
+        thumbnail.EnsureSuccessStatusCode();
+        Assert.Equal("replacement", handler.Access);
+        Assert.Equal(3, handler.Count);
         persisted=persisted with { Session=persisted.Session! with { SpaceId=Guid.NewGuid().ToString("N") } };
         await Assert.ThrowsAsync<InvalidOperationException>(()=>client.SpaceClient.GetAsync("api/gateway/v1/counts"));
-        Assert.Equal(1,handler.Count);
+        Assert.Equal(3,handler.Count);
     }
 
     private sealed class Handler : HttpMessageHandler
     {
+        internal Action? Reject { get; set; }
         internal string? Access { get; private set; }
         internal int Count { get; private set; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
         {
             Count++; Access=request.Headers.Authorization?.Parameter;
+            if (Reject is { } reject)
+            {
+                Reject = null;
+                reject();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
         }
     }

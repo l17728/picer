@@ -491,10 +491,10 @@ public partial class VideoViewModel(VideoRepository repository, VideoIndexServic
 
     private async Task LoadVideoFaceThumbnailsWhenIdleAsync()
     {
-        await Task.Delay(500);
+        await Task.Delay(180);
         while (true)
         {
-            var remaining = Volatile.Read(ref _videoFaceThumbnailRequestTicks) + TimeSpan.TicksPerMillisecond * 500 - DateTime.UtcNow.Ticks;
+            var remaining = Volatile.Read(ref _videoFaceThumbnailRequestTicks) + TimeSpan.TicksPerMillisecond * 180 - DateTime.UtcNow.Ticks;
             if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }
             var pending = VideoFaces.Where(face => !face.HasThumbnail && !face.IsThumbnailLoading && !face.ThumbnailLoadAttempted).Take(8).ToArray();
             if (pending.Length == 0) return;
@@ -1480,7 +1480,7 @@ public sealed partial class VideoFaceItemViewModel(VideoFaceTimelineRecord recor
         }, cancellationToken); }
         finally { CropSlots.Release(); }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { ThumbnailLoadAttempted = false; }
         catch (Exception exception) when (exception is IOException or HttpRequestException or NotSupportedException or ArgumentException or InvalidOperationException or FormatException or System.Runtime.InteropServices.COMException)
         {
             AppLogger.Warn($"Video face thumbnail unavailable: face={Record.FaceId}; errorType={exception.GetType().Name}");

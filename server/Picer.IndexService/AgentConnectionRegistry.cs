@@ -142,8 +142,19 @@ internal sealed partial class AgentConnectionRegistry
         return await session.RequestAsync(path, cancellationToken);
     }
 
-    public async Task<byte[]?> RequestPreviewAsync(string? agentId, string path, int size, CancellationToken cancellationToken)
+    public async Task<byte[]?> RequestPreviewAsync(string? agentId, string path, int size, CancellationToken cancellationToken,
+        Picer.Core.Vision.NormalizedFaceBox? face = null)
     {
+        // This is an optional fast path. Only the normal preview request may
+        // wait for reconnection. Never pass a face box to a substitute agent.
+        if (face is not null)
+        {
+            var target = !string.IsNullOrWhiteSpace(agentId) ? _sessions.GetValueOrDefault(agentId)
+                : _strictRouting ? null : _sessions.Values.FirstOrDefault();
+            if (target is null || !target.Capabilities.Contains(MediaWire.PreviewCapability) ||
+                !target.Capabilities.Contains(MediaWire.FacePreviewCapability)) return null;
+            return await target.RequestPreviewAsync(path, size, cancellationToken, face);
+        }
         var session = await WaitForSessionAsync(agentId, cancellationToken);
         if (session is null && _strictRouting)
         {
@@ -153,7 +164,8 @@ internal sealed partial class AgentConnectionRegistry
         // A resident program built before the persistent preview protocol advertises
         // media.binary.v1 without media.preview.v1 and never answers media.preview;
         // sending it anyway holds every thumbnail for the full preview timeout.
-        return session is null || !session.Capabilities.Contains(MediaWire.PreviewCapability) ? null : await session.RequestPreviewAsync(path, size, cancellationToken);
+        if (session is null || !session.Capabilities.Contains(MediaWire.PreviewCapability)) return null;
+        return await session.RequestPreviewAsync(path, size, cancellationToken, null);
     }
 
     public async Task StreamAiAsync(string? agentId, ReadOnlyMemory<byte> payload,
@@ -306,14 +318,15 @@ internal sealed partial class AgentConnectionRegistry
             completion.TrySetResult((root.GetProperty("contentType").GetString() ?? "application/octet-stream", content));
         }
 
-        public async Task<byte[]?> RequestPreviewAsync(string path, int size, CancellationToken cancellationToken)
+        public async Task<byte[]?> RequestPreviewAsync(string path, int size, CancellationToken cancellationToken,
+            Picer.Core.Vision.NormalizedFaceBox? face)
         {
             var requestId = Guid.NewGuid().ToString("N");
             var completion = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _previewPending[requestId] = completion;
             try
             {
-                await SendAsync(new { type = "media.preview", requestId, path, size }, cancellationToken);
+                await SendAsync(new { type = "media.preview", requestId, path, size, face }, cancellationToken);
                 return await completion.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
             }
             finally { _previewPending.TryRemove(requestId, out _); }

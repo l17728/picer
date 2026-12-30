@@ -309,8 +309,30 @@ public sealed class DeviceAccountClient : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("DPoP", session.AccessToken);
             request.Headers.Remove("DPoP");
             request.Headers.Add("DPoP", owner.Sign(request.Method.Method, uri, session.AccessToken));
-            return await base.SendAsync(request, cancellationToken);
+            var response = await base.SendAsync(request, cancellationToken);
+            // Replay only idempotent thumbnail reads, once, with a fresh proof.
+            if (response.StatusCode != System.Net.HttpStatusCode.Unauthorized || request.Method != HttpMethod.Get ||
+                !IsThumbnail(uri.AbsoluteUri[expected.Length..])) return response;
+            response.Dispose();
+            var renewed = await owner.RefreshRejectedAccessAsync(session.AccessToken, cancellationToken);
+            if (renewed.SpaceId != session.SpaceId) throw new UnauthorizedAccessException("credential_target_mismatch");
+            using var retry = new HttpRequestMessage(HttpMethod.Get, uri);
+            foreach (var header in request.Headers)
+                if (!header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) &&
+                    !header.Key.Equals("DPoP", StringComparison.OrdinalIgnoreCase))
+                    retry.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            retry.Headers.Authorization = new AuthenticationHeaderValue("DPoP", renewed.AccessToken);
+            retry.Headers.Add("DPoP", owner.Sign("GET", uri, renewed.AccessToken));
+            var retried = await base.SendAsync(retry, cancellationToken);
+            Picer.Core.Logging.AppLogger.Info($"Thumbnail authorization retry; status={(int)retried.StatusCode}");
+            return retried;
         }
+
+        private static bool IsThumbnail(string route) =>
+            route.StartsWith("api/gateway/v1/thumbs/", StringComparison.Ordinal) ||
+            route.StartsWith("api/gateway/v1/face-thumbs/", StringComparison.Ordinal) ||
+            route.StartsWith("api/gateway/v1/video-thumbs/", StringComparison.Ordinal) ||
+            route.StartsWith("api/gateway/v1/video-keyframes/", StringComparison.Ordinal);
     }
 
     public void Dispose()

@@ -592,19 +592,25 @@ public sealed class MediaStreamingTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
-    public async Task FaceThumbnail_ReusesCropAndInvalidatesOnBoxChange()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FaceThumbnail_ReusesCropAndInvalidatesOnBoxChange(bool remote, bool facePreview)
     {
         using var fixture = new GatewayServiceFixture();
         var path = Path.Combine(fixture.Root, "face-cache.png");
         using (var image = new RasterImage(200, 200, new RgbPixel(20, 30, 50))) image.SaveAsPng(path);
+        await using var agent = remote ? await TestAgent.StartAsync(fixture.Root, fixture.BaseUrl, fixture.SpkiPin,
+            facePreview: facePreview) : null;
+        var indexedPath = remote ? Path.Combine(fixture.Root, "remote", "face-cache.png") : path;
         var imageRecord = new Picer.Core.Models.ImageRecord
         {
-            SourceId = fixture.SourceId, Path = path, FileSize = new FileInfo(path).Length,
+            SourceId = fixture.SourceId, Path = indexedPath, FileSize = new FileInfo(path).Length,
             ModifiedUtc = File.GetLastWriteTimeUtc(path), Width = 200, Height = 200
         };
         fixture.Db.UpsertImage(imageRecord);
-        var id = fixture.Db.GetImages(fixture.SourceId).Single(item => item.Path == path).Id;
+        var id = fixture.Db.GetImages(fixture.SourceId).Single(item => item.Path == indexedPath).Id;
         var face = new Picer.Core.Gateway.GatewayDetectedFace(100, id, "test-face", 0, 0, 0, .4, .4, .99,
             null, new byte[4], DateTime.UtcNow.ToString("O"));
         fixture.Db.UpsertMirroredFace(face);
@@ -612,10 +618,17 @@ public sealed class MediaStreamingTests
         const string endpoint = "api/gateway/v1/face-thumbs/100";
 
         var first = await client.GetByteArrayAsync(endpoint);
+        using (var decoded = RasterImage.Load(new MemoryStream(first))) Assert.Equal(160, decoded.Width);
         // Change the fixture pixels without changing its indexed version. A cache
         // hit retains the first crop, then a changed box forces another read.
         using (var image = new RasterImage(200, 200, new RgbPixel(200, 160, 30))) image.SaveAsPng(path);
         Assert.Equal(first, await client.GetByteArrayAsync(endpoint));
+        if (remote)
+        {
+            Assert.Equal(1, agent!.PreviewRequests);
+            Assert.Equal(facePreview, agent.ReceivedFace);
+            return;
+        }
         fixture.Db.UpsertMirroredFace(face with { BoxX = .5 });
         Assert.False(first.SequenceEqual(await client.GetByteArrayAsync(endpoint)));
     }
@@ -742,6 +755,7 @@ public sealed class MediaStreamingTests
         public int OriginalRequests;
         public bool StallMedia;
         public int PreviewRequests => _previews;
+        public bool ReceivedFace { get; private set; }
         private int _previews;
         private readonly SemaphoreSlim _sendGate = new(1, 1);
         /// <param name="persistentPreview">Advertise and answer <c>media.preview.v1</c> like the shipped agent.
@@ -750,7 +764,7 @@ public sealed class MediaStreamingTests
             bool persistentPreview = true) => StartAsync(fixture.Root, fixture.BaseUrl, fixture.SpkiPin, binary, reuse, analysis, persistentPreview);
 
         public static async Task<TestAgent> StartAsync(string root, string baseUrl, byte[] pin, bool binary = true, bool reuse = true,
-            bool analysis = true, bool persistentPreview = true)
+            bool analysis = true, bool persistentPreview = true, bool facePreview = false)
         {
             var agent = new TestAgent(root, baseUrl, pin);
             agent.Configure(agent._control);
@@ -760,6 +774,7 @@ public sealed class MediaStreamingTests
             if (binary && reuse) capabilities.Add(MediaWire.ReuseCapability);
             if (binary && analysis) capabilities.Add(MediaWire.AnalysisInputCapability);
             if (binary && persistentPreview) capabilities.Add(MediaWire.PreviewCapability);
+            if (facePreview) capabilities.Add(MediaWire.FacePreviewCapability);
             await MediaWire.SendJsonAsync(agent._control, new { type = "agent.register", agentId = "binary-test", capabilities }, agent._stop.Token);
             await MediaWire.ReceiveJsonAsync<JsonElement>(agent._control, agent._stop.Token);
             agent._loop = agent.LoopAsync(); return agent;
@@ -834,7 +849,11 @@ public sealed class MediaStreamingTests
                 if (image.Width > size || image.Height > size) image.ResizeToFit(size, size);
                 using var output = new MemoryStream();
                 image.SaveAsJpeg(output);
-                await SendControlAsync(new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String(output.ToArray()) });
+                output.Position = 0;
+                ReceivedFace = request.TryGetProperty("face", out var box) && box.ValueKind == JsonValueKind.Object;
+                using var crop = ReceivedFace ? Picer.Core.Vision.FaceThumbnailCropper.Crop(output,
+                    box.Deserialize<Picer.Core.Vision.NormalizedFaceBox>(Picer.Core.Identity.DeviceAuthorization.Json)!) : null;
+                await SendControlAsync(new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String((crop ?? output).ToArray()) });
             }
             catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException
                 or KeyNotFoundException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)

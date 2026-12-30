@@ -96,20 +96,13 @@ public sealed class MetadataConflictsWindow : Window
             if (media is null) throw new InvalidOperationException();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_token);
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
-            await using var stream = await media.OpenFaceThumbnailAsync(edit.EntityId, cancellationToken:deadline.Token);
-            if (stream is null) throw new FileNotFoundException();
-            using var bytes = new MemoryStream();
-            await stream.CopyToAsync(bytes, deadline.Token);
+            var record = RemoteThumbnailCache.DerivedRecord("face-review-v1",
+                System.Text.Json.JsonSerializer.Serialize(new { Space = _client?.BaseAddress, edit.EntityId, edit.UpdatedUtc, Current = row.Conflict.Current.UpdatedUtc }));
+            var image = await Services.ThumbnailBitmapLoader.LoadRemoteAsync(
+                AppServices.ServiceMode ? AppServices.RemoteThumbnails : CatalogConflictsWindow.ReviewCache.Value,
+                record, token => media.OpenFaceThumbnailAsync(edit.EntityId, cancellationToken: token), deadline.Token);
             if (_token.IsCancellationRequested || selection != _selection) return;
-            bytes.Position = 0;
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.DecodePixelWidth = 256;
-            image.StreamSource = bytes;
-            image.EndInit();
-            image.Freeze();
-            _face.Source = image;
+            _face.Source = image ?? throw new FileNotFoundException();
             _caption.Text = times;
         }
         catch (Exception)

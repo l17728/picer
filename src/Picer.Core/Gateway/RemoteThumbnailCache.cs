@@ -209,7 +209,17 @@ public sealed class RemoteThumbnailCache : IDisposable
             trace.Mark("admitted");
             owner.Ready.TrySetResult(await DownloadCoreAsync(key, owner, openSource, deadline.Token).ConfigureAwait(false));
         }
-        catch (OperationCanceledException) { owner.Ready.TrySetCanceled(); }
+        catch (OperationCanceledException) when (owner.Stop.IsCancellationRequested)
+        {
+            trace.Mark("canceled");
+            owner.Ready.TrySetCanceled();
+        }
+        catch (OperationCanceledException exception)
+        {
+            trace.Mark("timeout");
+            owner.Ready.TrySetException(new HttpRequestException("thumbnail_timeout", exception, System.Net.HttpStatusCode.RequestTimeout));
+            _ = owner.Ready.Task.Exception;
+        }
         catch (Exception exception) { trace.Failure(exception); owner.Ready.TrySetException(exception); _ = owner.Ready.Task.Exception; }
         finally
         {
