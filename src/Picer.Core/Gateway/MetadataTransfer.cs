@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -9,7 +8,10 @@ public sealed record MetadataTransfer(Dictionary<string, string> Hashes, JsonObj
 {
     public const string RequestHeader = "X-Picer-Metadata-Hashes";
     public const string ResponseHeader = "X-Picer-Metadata-Delta";
-    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+    };
 
     public static MetadataTransfer Create(GatewayMetadata metadata, string suppliedHashes)
     {
@@ -20,18 +22,38 @@ public sealed record MetadataTransfer(Dictionary<string, string> Hashes, JsonObj
                 ? JsonSerializer.Deserialize<Dictionary<string,string>>(Convert.FromBase64String(suppliedHashes)) ?? [] : [];
         }
         catch (Exception error) when (error is FormatException or JsonException) { previous = []; }
-        var current = JsonSerializer.SerializeToNode(metadata, Options)!.AsObject();
         var hashes = new Dictionary<string,string>(); var changes = new JsonObject();
-        foreach (var field in current)
+        // Keep only changed sections. A full JsonObject would keep the entire
+        // snapshot alive while also duplicating its changed collections.
+        foreach (var field in Options.GetTypeInfo(typeof(GatewayMetadata)).Properties)
         {
-            var hash = Hash(field.Value);
-            hashes[field.Key] = hash;
-            if (!previous.TryGetValue(field.Key, out var old) || old != hash) changes[field.Key] = field.Value?.DeepClone();
+            if (field.Get is null) continue;
+            var value = field.Get(metadata);
+            // The original protocol hashes JSON re-emitted by JsonNode. Base64
+            // '+' characters in binary fields are escaped on that second write.
+            var binary = field.PropertyType == typeof(IReadOnlyList<GatewayDetectedFace>)
+                || field.PropertyType == typeof(IReadOnlyList<GatewayVideoFace>)
+                || field.PropertyType == typeof(IReadOnlyList<GatewayFacePersonPrototype>)
+                || field.PropertyType == typeof(IReadOnlyList<GatewayFacePersonPolicy>);
+            var section = binary ? JsonSerializer.SerializeToNode(value, field.PropertyType, Options) : null;
+            var hash = binary ? Hash(section) : HashValue(value, field.PropertyType);
+            hashes[field.Name] = hash;
+            if (!previous.TryGetValue(field.Name, out var old) || old != hash)
+                changes[field.Name] = binary ? section : JsonSerializer.SerializeToNode(value, field.PropertyType, Options);
         }
         return new(hashes, changes);
     }
 
-    public static string Hash(JsonNode? node) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(node?.ToJsonString() ?? "null")));
+    public static string Hash(JsonNode? node) => HashValue(node, typeof(JsonNode));
+
+    private static string HashValue(object? value, Type type)
+    {
+        using var sha = SHA256.Create();
+        using var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+        JsonSerializer.Serialize(sink, value, type, Options);
+        sink.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
+    }
 
     public GatewayMetadata Apply(JsonObject? baseline, out JsonObject snapshot)
     {

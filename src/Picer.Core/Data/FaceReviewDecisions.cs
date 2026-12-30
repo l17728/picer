@@ -53,7 +53,8 @@ public sealed partial class PicerDatabase
               AND (json_extract(e.value,'$.PersonId') IS NULL OR
                    EXISTS(SELECT 1 FROM people p WHERE p.id=json_extract(e.value,'$.PersonId')))
             """);
-        manual.Transaction = transaction;
+        // Command already carries the active read snapshot for metadata exports.
+        if (transaction is not null) manual.Transaction = transaction;
         manual.Parameters.AddWithValue("$ids", requested is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(requested));
         using var rows = manual.ExecuteReader();
         while (rows.Read())

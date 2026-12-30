@@ -7,6 +7,26 @@ namespace Picer.Tests;
 
 public sealed class MetadataTransferTests
 {
+    [Fact]
+    public void SectionHashesMatchLegacyJsonForBinaryAndEscapedFields()
+    {
+        var metadata = new GatewayMetadata([], [], []) with
+        {
+            Faces = [new(1, 2, "模型<&>", 0, .3, .2, .1, .5, .97, null, [251, 255, 1], "time")],
+            FaceReviewStates = [new(1, "ignored", "引号\"\n")]
+        };
+        var legacy = JsonSerializer.SerializeToNode(metadata, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();
+        var transfer = MetadataTransfer.Create(metadata, "");
+        Assert.Equal(legacy.Count, transfer.Hashes.Count);
+        foreach (var field in legacy)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(field.Value?.ToJsonString() ?? "null");
+            Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), transfer.Hashes[field.Key]);
+        }
+        Assert.Equal(legacy.ToJsonString(), transfer.Changes.ToJsonString());
+        Assert.Single(transfer.Apply(null, out _).Faces);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
