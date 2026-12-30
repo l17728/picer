@@ -94,9 +94,12 @@ public partial class ServiceBrowseViewModel : ObservableObject
         return SearchAsync();
     }
 
+    private readonly Services.ThumbnailLookahead _lookahead = new();
+
     public void ScheduleThumbnailPrefetch(IEnumerable<int>? visibleIndices = null)
     {
         if (visibleIndices is not null) _visibleThumbnailIndices = visibleIndices.ToHashSet();
+        _lookahead.Observe(_visibleThumbnailIndices.DefaultIfEmpty(-1).Min(), _visibleThumbnailIndices.Count);
         var visible = _visibleThumbnailIndices.Where(index => index >= 0 && index < Items.Count).Select(index => Items[index]).ToHashSet();
         foreach (var (item, work) in _thumbnailLoads.ToArray())
         {
@@ -126,8 +129,7 @@ public partial class ServiceBrowseViewModel : ObservableObject
                 if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }
                 var visible = _visibleThumbnailIndices;
                 var first = visible.Count > 0 ? visible.Min() : 0;
-                var span = Math.Clamp(visible.Count, 8, 128);
-                var near = Items.Skip(Math.Max(0, first - span)).Take(span * 3);
+                var near = _lookahead.Near(first, visible.DefaultIfEmpty(-1).Max(), Items.Count).Select(i => Items[i]);
                 if (_deferredThumbnails.Count > 0)
                 {
                     var currentItems = Items.ToHashSet();

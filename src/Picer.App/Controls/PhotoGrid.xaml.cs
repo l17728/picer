@@ -36,6 +36,7 @@ public partial class PhotoGrid : UserControl
     private bool _dragSelecting;
     private HashSet<object> _selectionBeforeDrag = [];
     private Task? _prefetchWorker;
+    private readonly Services.ThumbnailLookahead _lookahead = new();
     private readonly HashSet<ImageItemViewModel> _prefetchItems = [];
     private HashSet<ImageItemViewModel> _visibleItems = [];
     private readonly HashSet<ImageItemViewModel> _deferredItems = [];
@@ -99,6 +100,7 @@ public partial class PhotoGrid : UserControl
     {
         if (!AppServices.ServiceMode) return;
         var viewport = FindViewportRange();
+        _lookahead.Observe(viewport.First, viewport.Last - viewport.First + 1);
         var visibleNow = new HashSet<ImageItemViewModel>();
         if (viewport.First >= 0)
             for (var i = viewport.First; i <= viewport.Last && i < List.Items.Count; i++)
@@ -150,8 +152,7 @@ public partial class PhotoGrid : UserControl
                 if (range.First >= 0)
                     for (var index = range.First; index <= range.Last && index < List.Items.Count; index++)
                         if (List.Items[index] is ImageItemViewModel item) visible.Add(item);
-                var span = Math.Clamp(range.Last - range.First + 1, 8, 128);
-                var near = all.Skip(Math.Max(0, range.First - span)).Take(span * 3);
+                var near = _lookahead.Near(range.First, range.Last, all.Length).Select(i => all[i]);
                 if (_deferredItems.Count > 0)
                 {
                     var currentItems = all.ToHashSet();

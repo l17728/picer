@@ -294,6 +294,7 @@ internal sealed partial class AgentApplication : IDisposable
             {
                 case "media.cache.clear":
                     _mediaPreviews.Clear();
+                    _persistentPreviews.ClearFaces();
                     _mediaLeases.Clear();
                     break;
                 case "media.release":
@@ -467,10 +468,18 @@ internal sealed partial class AgentApplication : IDisposable
                 throw new InvalidDataException("invalid_face_preview");
             // Keep disk reads, decoding and encoding off the socket receive loop.
             var hit = true;
+            var cropHit = false;
+            var generation = _persistentPreviews.Generation;
             var bytes = await Task.Run(async () =>
             {
                 var info = new FileInfo(fullPath);
                 var key = $"persistent:{size}:{info.Length}:{info.LastWriteTimeUtc.Ticks}:{fullPath}";
+                var faceKey = face is null ? null : key + ":" + JsonSerializer.Serialize(face);
+                if (faceKey is not null && _persistentPreviews.TryGetFace(faceKey) is { Length: > 0 } saved)
+                {
+                    cropHit = true;
+                    return saved;
+                }
                 var preview = await _mediaPreviews.GetAsync(key, async token =>
                 {
                     if (_persistentPreviews.TryGet(fullPath, size) is { Length: > 0 } cached) return cached;
@@ -496,12 +505,14 @@ internal sealed partial class AgentApplication : IDisposable
                 {
                     using var source = new MemoryStream(preview, writable: false);
                     using var crop = Picer.Core.Vision.FaceThumbnailCropper.Crop(source, face, cancellationToken);
-                    return crop?.ToArray() ?? throw new InvalidDataException("face_crop_failed");
+                    var result = crop?.ToArray() ?? throw new InvalidDataException("face_crop_failed");
+                    _persistentPreviews.PutFace(faceKey!, result, generation);
+                    return result;
                 }
                 finally { _previewSlots.Release(); }
             }, cancellationToken);
             await SendAsync(socket, new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String(bytes) }, cancellationToken);
-            Log($"media preview {(hit ? "cache hit" : "completed")}; requestId={requestId}; size={size}; face={face is not null}; bytes={bytes.Length}; elapsedMs={started.ElapsedMilliseconds}");
+            Log($"media preview {(hit ? "cache hit" : "completed")}; requestId={requestId}; size={size}; face={face is not null}; cropHit={cropHit}; bytes={bytes.Length}; elapsedMs={started.ElapsedMilliseconds}");
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException
             || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)

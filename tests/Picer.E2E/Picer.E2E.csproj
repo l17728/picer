@@ -37,6 +37,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\Picer.MediaAgent\ModelEndpointResolver.cs" Link="ModelEndpointResolver.cs" />
     <Compile Include="..\..\src\Picer.MediaAgent\ModelRequestAuthorization.cs" Link="ModelRequestAuthorization.cs" />
+    <Compile Include="..\..\src\Picer.MediaAgent\PersistentPreviewCache.cs" Link="PersistentPreviewCache.cs" />
   </ItemGroup>
 
 </Project>

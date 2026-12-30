@@ -62,6 +62,9 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private readonly Dictionary<UnassignedFaceViewModel, CancellationTokenSource> _activeThumbnails = new();
     private int[] _displayedVisibleIndices = [];
     private int _displayedPrefetchLastIndex = -1;
+    private readonly Services.ThumbnailLookahead _faceLookahead = new();
+    private int _warmOffset;
+    private bool _warmPaused;
     private long _displayedViewportChangedAt;
     private bool _displayedFacePageActive = true;
     private CancellationTokenSource? _displayedPrefetchCancellation;
@@ -110,6 +113,10 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
     private sealed record FaceThumbnailResult(string? Path, BitmapImage? Bitmap, bool Retryable = false);
 
+    private static ImageRecord FaceCacheRecord(UnassignedFaceRecord face) =>
+        RemoteThumbnailCache.DerivedRecord("face-v1",
+            System.Text.Json.JsonSerializer.Serialize(new { face.FaceId, face.ImageId, face.Ordinal, face.Box }));
+
     private async Task<FaceThumbnailResult> GetFaceThumbnailAsync(UnassignedFaceRecord face, CancellationToken cancellationToken = default, bool prefetch = false, TimeSpan deferMiss = default)
     {
         if (_mediaGateway is not null && _services.ServiceMode)
@@ -117,8 +124,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
 
             try
             {
-                var key = Picer.Core.Gateway.RemoteThumbnailCache.DerivedRecord("face-v1",
-                    System.Text.Json.JsonSerializer.Serialize(new { face.FaceId, face.ImageId, face.Ordinal, face.Box }));
+                var key = FaceCacheRecord(face);
                 var legacy = _faceThumbnails.GetCachedPath(face.FaceId);
                 var decoded = await Picer.App.Services.ThumbnailBitmapLoader.LoadRemoteAsync(_services.RemoteThumbnails, key,
                     async token =>
@@ -3486,7 +3492,13 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         {
             var next = visibleIndices.ToArray();
             var changed = !_displayedVisibleIndices.SequenceEqual(next);
-            if (changed) _viewportRevision++;
+            if (changed)
+            {
+                _viewportRevision++;
+                _warmOffset = 0;
+                _warmPaused = false;
+                _faceLookahead.Observe(next.DefaultIfEmpty(-1).Min(), next.Length);
+            }
             _displayedViewportChangedAt = Stopwatch.GetTimestamp();
             if (changed && _displayedPrefetchCancellation is { } prefetch)
             {
@@ -3511,6 +3523,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
     private void OnDisplayedFacesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
     {
         if (args.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Reset) return;
+        _faceLookahead.Observe(-1, 0);
         ResetDisplayedThumbnailRequests();
         _displayedVisibleIndices = [];
         _displayedPrefetchLastIndex = -1;
@@ -3587,9 +3600,59 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         foreach (var item in visible.Where(Pending))
             _ = RunThumbnailAsync(item, false);
         if (indices.Length == 0 || _activeThumbnails.Count != 0) return;
-        var first = indices.Max() + 1;
-        var ahead = DisplayedFaces.Skip(first).Take(Math.Max(0, _displayedPrefetchLastIndex + 1 - first)).FirstOrDefault(Pending);
-        if (ahead is not null) _ = RunThumbnailAsync(ahead, true);
+        if (_displayedPrefetchLastIndex < 0) return;
+        var first = indices.Min();
+        var last = indices.Max();
+        var span = last - first + 1;
+        var near = _faceLookahead.Reverse ? 2 * span : Math.Max(0, _displayedPrefetchLastIndex - last);
+        var busy = Services.ThumbnailLookahead.MemoryBusy || Services.ThumbnailLookahead.CpuBusy;
+        if (_faceLookahead.Fast || busy) near = Math.Min(near, span);
+        var ahead = _faceLookahead.Ahead(first, last, DisplayedFaces.Count, near)
+            .Select(i => DisplayedFaces[i]).FirstOrDefault(Pending);
+        if (ahead is not null) { _ = RunThumbnailAsync(ahead, true); return; }
+        if (busy || _warmPaused || !_services.ServiceMode || _mediaGateway is null || _displayedPrefetchCancellation is not null) return;
+        // Beyond the decoded window warm only the encrypted disk cache, one transfer at a time.
+        var far = Math.Min(384, span * (_faceLookahead.Fast ? 3 : 5));
+        while (near + _warmOffset < far)
+        {
+            var offset = near + ++_warmOffset;
+            var index = _faceLookahead.Reverse ? first - offset : last + offset;
+            if (index < 0 || index >= DisplayedFaces.Count) return;
+            var item = DisplayedFaces[index];
+            if (!Pending(item)) continue;
+            _ = WarmFaceDiskAsync(item.Record);
+            return;
+        }
+    }
+
+    private async Task WarmFaceDiskAsync(UnassignedFaceRecord face)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(_displayedThumbnailCancellation.Token);
+        _displayedPrefetchCancellation = stop;
+        try
+        {
+            var idle = TimeSpan.FromMilliseconds(1200) - Stopwatch.GetElapsedTime(_displayedViewportChangedAt);
+            if (idle > TimeSpan.Zero) await Task.Delay(idle, stop.Token);
+            if (Services.ThumbnailLookahead.MemoryBusy || Services.ThumbnailLookahead.CpuBusy ||
+                _services.RemoteThumbnails.Busy || !_services.RemoteThumbnails.CanWarmDisk())
+            {
+                _warmPaused = true;
+                return;
+            }
+            await _services.RemoteThumbnails.GetOrDownloadAsync(FaceCacheRecord(face),
+                ct => _mediaGateway!.OpenFaceThumbnailAsync(face.FaceId, cancellationToken: ct), stop.Token, prefetch: true);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            if (!stop.IsCancellationRequested) _warmPaused = true;
+            AppLogger.Info($"Face disk prefetch paused; errorType={error.GetType().Name}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_displayedPrefetchCancellation, stop)) _displayedPrefetchCancellation = null;
+            ScheduleDisplayedFaceThumbnails();
+        }
     }
 
     private async Task RunThumbnailAsync(UnassignedFaceViewModel item, bool prefetch)

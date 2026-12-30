@@ -19,6 +19,23 @@ public sealed class RemoteThumbnailCache : IDisposable
     private readonly Dictionary<string, Flight> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ThumbnailWorkScheduler _downloads = new(3, 1);
     private long _downloadCount;
+    public bool Busy => _downloads.Snapshot() is { Active: > 0 } or { Pending: > 0 } or { Limit: < 3 };
+    private long _diskChecked;
+    private bool _diskAvailable;
+
+    public bool CanWarmDisk()
+    {
+        var now = Environment.TickCount64;
+        if (_diskChecked != 0 && now - _diskChecked < 30000) return _diskAvailable;
+        _diskChecked = now;
+        try
+        {
+            var drive = new DriveInfo(Path.GetPathRoot(_root)!);
+            return _diskAvailable = drive.AvailableFreeSpace > 2L * 1024 * 1024 * 1024;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        { return _diskAvailable = false; }
+    }
     public static ImageRecord DerivedRecord(string kind, string versionedIdentity) => new()
     {
         ContentSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(kind + ":" + versionedIdentity))).ToLowerInvariant()

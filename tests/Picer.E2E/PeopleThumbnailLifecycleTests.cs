@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Windows.Threading;
 using Picer.App;
 using Picer.App.ViewModels;
+using Picer.App.Services;
 using Picer.Core.Data;
 using Picer.Core.Gateway;
 using Picer.Core.People;
@@ -15,6 +16,65 @@ public sealed class PeopleThumbnailLifecycleTests
 {
     private static readonly byte[] SampleImage = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=");
+
+    [Fact]
+    public void ReversingScrollPrioritizesNearestEarlierRowsAndClampsAtEdges()
+    {
+        var plan = new ThumbnailLookahead();
+        plan.Observe(6, 2);
+        Assert.Equal(new[] { 8, 9 }, plan.Ahead(6, 7, 10, 5));
+        plan.Observe(3, 2);
+        Assert.True(plan.Reverse);
+        Assert.Equal(new[] { 2, 1, 0 }, plan.Ahead(3, 4, 10, 5));
+        plan.Observe(-1, 0);
+        Assert.False(plan.Reverse);
+    }
+
+    [Fact]
+    public void LocalCropIsProtectedAndClearFencesLateWriters()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var cache = new Picer.MediaAgent.PersistentPreviewCache(root.FullName);
+            cache.PutFace("first", SampleImage, cache.Generation);
+            Assert.False(File.ReadAllBytes(root.GetFiles("*.face").Single().FullName).SequenceEqual(SampleImage));
+            var reopened = new Picer.MediaAgent.PersistentPreviewCache(root.FullName);
+            Assert.Equal(SampleImage, reopened.TryGetFace("first"));
+            Assert.Null(reopened.TryGetFace("different box"));
+            var generation = reopened.Generation;
+            reopened.ClearFaces();
+            reopened.PutFace("first", SampleImage, generation);
+            Assert.Null(reopened.TryGetFace("first"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task DecodedBitmapReusedOnlyWithinLiveCacheEntry()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var cache = new RemoteThumbnailCache(root.FullName);
+            var record = RemoteThumbnailCache.DerivedRecord("face", "one");
+            var calls = 0;
+            Task<Stream?> Open(CancellationToken token)
+            {
+                calls++;
+                return Task.FromResult<Stream?>(new MemoryStream(SampleImage));
+            }
+            var first = await ThumbnailBitmapLoader.LoadRemoteAsync(cache, record, Open, default);
+            Assert.NotNull(first);
+            var again = await ThumbnailBitmapLoader.LoadRemoteAsync(cache, record, Open, default);
+            if (!ThumbnailLookahead.MemoryBusy) Assert.Same(first, again);
+            cache.Invalidate(record);
+            var reloaded = await ThumbnailBitmapLoader.LoadRemoteAsync(cache, record, Open, default);
+            Assert.NotSame(first, reloaded);
+            Assert.Equal(2, calls);
+        }
+        finally { root.Delete(true); }
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -88,10 +148,15 @@ public sealed class PeopleThumbnailLifecycleTests
                         Assert.Equal(new long[] { 1, 2 }, gateway!.Requested.Take(2).Order().ToArray());
                         Assert.Equal(new long[] { 3, 4, 5, 6 }, gateway.Requested.Skip(2).ToArray());
 
-                        viewModel.ScheduleDisplayedFaceThumbnails([2, 3], prefetchLastIndex: 7);
+                        while (gateway.Requested.Count < 9 && DateTime.UtcNow < deadline) await Task.Delay(20);
+                        Assert.Equal(9, gateway.Requested.Count);
+                        Assert.All(viewModel.DisplayedFaces.Skip(6), face => Assert.False(face.HasThumbnail));
+                        viewModel.ScheduleDisplayedFaceThumbnails([6, 7], prefetchLastIndex: 8);
+                        while (!viewModel.DisplayedFaces[6].HasThumbnail && DateTime.UtcNow < deadline) await Task.Delay(20);
+                        Assert.True(viewModel.DisplayedFaces[6].HasThumbnail);
                         viewModel.SetDisplayedFacePageActive(false);
                         await Task.Delay(450);
-                        Assert.Equal(6, gateway.Requested.Count);
+                        Assert.Equal(9, gateway.Requested.Count);
                         return;
                     }
 
