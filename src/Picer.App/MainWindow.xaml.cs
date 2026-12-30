@@ -75,7 +75,7 @@ public partial class MainWindow : Window
 
     private void ApplyLibraryTitle()
     {
-        var mode = "";
+        var mode = "（本地）";
         if (_remoteMode)
         {
             var endpoint = AppPaths.LoadIndexBackend().BaseUrl;
