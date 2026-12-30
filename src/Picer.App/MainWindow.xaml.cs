@@ -142,7 +142,7 @@ public partial class MainWindow : Window
         var visible = range.First >= 0
             ? Enumerable.Range(range.First, Math.Max(0, range.Last - range.First + 1))
             : Enumerable.Empty<int>();
-        _mainVm.People.ScheduleDisplayedFaceThumbnails(visible, panel?.GetViewportItemRange(3).Last);
+        _mainVm.People.ScheduleDisplayedFaceThumbnails(visible);
         var faces = _mainVm.People.DisplayedFaces;
         _peopleFrames.Observe(list, visible.Where(i => i < faces.Count).Select(i => faces[i]));
     }

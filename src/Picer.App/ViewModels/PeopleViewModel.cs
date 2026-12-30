@@ -3485,7 +3485,7 @@ public partial class PeopleViewModel : ObservableObject, IDisposable
         else ScheduleDisplayedFaceThumbnails();
     }
 
-    public void ScheduleDisplayedFaceThumbnails(IEnumerable<int>? visibleIndices = null, int? prefetchLastIndex = null)
+    public void ScheduleDisplayedFaceThumbnails(IEnumerable<int>? visibleIndices = null)
     {
         if (_disposed || !_displayedFacePageActive) return;
         if (visibleIndices is not null)

@@ -139,12 +139,13 @@ public sealed class ViewportThumbnailTests
     }
 
     [Fact]
-    public void NewViewportReleasesSlowDownloadsAndReusesPersistentCache() => Run(async root =>
+    public void NewViewportKeepsSlowDownloadsAndReusesPersistentCache() => Run(async root =>
     {
         var started = 0;
         var cancelled = 0;
         var calls = 0;
         var attempts = new int[4];
+        var releaseSlow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var gateway = new ServiceBrowseWindowTests.StubGateway
         {
             ThumbnailSource = async (id, token) =>
@@ -153,8 +154,8 @@ public sealed class ViewportThumbnailTests
                 if (id <= 2 && Interlocked.Increment(ref attempts[id]) == 1)
                 {
                     Interlocked.Increment(ref started);
-                    try { await Task.Delay(Timeout.Infinite, token); }
-                    finally { Interlocked.Increment(ref cancelled); }
+                    try { await releaseSlow.Task.WaitAsync(token); }
+                    finally { if (token.IsCancellationRequested) Interlocked.Increment(ref cancelled); }
                 }
                 return Image();
             }
@@ -167,9 +168,12 @@ public sealed class ViewportThumbnailTests
             vm.ScheduleThumbnailPrefetch([0, 1]);
             await Until(() => started == 2);
             vm.ScheduleThumbnailPrefetch([2]);
-            await Until(() => vm.Items[2].HasThumbnail && cancelled == 2);
+            await Until(() => vm.Items[2].HasThumbnail);
+            Assert.Equal(0, cancelled);
             Assert.NotNull(services.RemoteThumbnails.TryGet(new() { Id = 3 }));
+            releaseSlow.TrySetResult(true);
             await Until(() => vm.Items.All(item => item.HasThumbnail));
+            Assert.Equal(0, cancelled);
             var before = calls;
             services.RemoteThumbnails = new(root);
             var reopened = new ImageItemViewModel(new ImageRecord { Id = 3 }, services: services);
@@ -177,7 +181,7 @@ public sealed class ViewportThumbnailTests
             await Until(() => reopened.HasThumbnail);
             Assert.Equal(before, calls);
         }
-        finally { vm.CancelThumbnailWork(); }
+        finally { releaseSlow.TrySetResult(true); vm.CancelThumbnailWork(); }
     });
 
     [Fact]

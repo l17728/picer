@@ -81,7 +81,7 @@ public sealed class PeopleThumbnailLifecycleTests
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(true, false, true)]
-    public void ThumbnailLoaderSurvivesCategoryChangesAndRespectsThePrefetchWindow(bool remote, bool prefetch, bool scroll = false)
+    public void ThumbnailLoaderSurvivesCategoryChangesAndWarmsTheActiveResultSet(bool remote, bool prefetch, bool scroll = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-people-lifecycle-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -136,24 +136,16 @@ public sealed class PeopleThumbnailLifecycleTests
                     }
                     if (prefetch)
                     {
-                        stage = "验证停滚后两屏预取";
+                        stage = "验证窗口内持续预取当前结果集";
                         foreach (var id in Enumerable.Range(1, 9))
                             viewModel.DisplayedFaces.Add(new(new(id, id, "unavailable-source.jpg", null, 0,
                                 new NormalizedFaceBox(0, 0, 1, 1), 1)));
-                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1], prefetchLastIndex: 5);
-                        var deadline = DateTime.UtcNow.AddSeconds(8);
-                        while (!viewModel.DisplayedFaces.Take(6).All(face => face.HasThumbnail) && DateTime.UtcNow < deadline)
+                        viewModel.ScheduleDisplayedFaceThumbnails([0, 1]);
+                        var deadline = DateTime.UtcNow.AddSeconds(24);
+                        while (!viewModel.DisplayedFaces.All(face => face.HasThumbnail) && DateTime.UtcNow < deadline)
                             await Task.Delay(20);
-                        Assert.All(viewModel.DisplayedFaces.Take(6), face => Assert.True(face.HasThumbnail));
-                        Assert.Equal(new long[] { 1, 2 }, gateway!.Requested.Take(2).Order().ToArray());
-                        Assert.Equal(new long[] { 3, 4, 5, 6 }, gateway.Requested.Skip(2).ToArray());
-
-                        while (gateway.Requested.Count < 9 && DateTime.UtcNow < deadline) await Task.Delay(20);
-                        Assert.Equal(9, gateway.Requested.Count);
-                        Assert.All(viewModel.DisplayedFaces.Skip(6), face => Assert.False(face.HasThumbnail));
-                        viewModel.ScheduleDisplayedFaceThumbnails([6, 7], prefetchLastIndex: 8);
-                        while (!viewModel.DisplayedFaces[6].HasThumbnail && DateTime.UtcNow < deadline) await Task.Delay(20);
-                        Assert.True(viewModel.DisplayedFaces[6].HasThumbnail);
+                        Assert.All(viewModel.DisplayedFaces, face => Assert.True(face.HasThumbnail));
+                        Assert.Equal(Enumerable.Range(1, 9).Select(id => (long)id), gateway!.Requested.Order());
                         viewModel.SetDisplayedFacePageActive(false);
                         await Task.Delay(450);
                         Assert.Equal(9, gateway.Requested.Count);
