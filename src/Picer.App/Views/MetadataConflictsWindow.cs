@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Media.Imaging;
+using Picer.Core.Gateway;
 using System.Windows.Controls;
 using System.Windows.Automation;
 using System.Net.Http;
@@ -12,6 +14,10 @@ namespace Picer.App.Views;
 
 public sealed class MetadataConflictsWindow : Window
 {
+    private readonly Image _face = new() { Width=164, Height=164 };
+    private readonly TextBlock _caption = new() { Width=180, TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,8,0,0) };
+    private readonly StackPanel _preview = new() { Visibility=Visibility.Collapsed, Margin=new Thickness(14,0,0,0) };
+    private int _selection;
     private readonly bool _remote;
     private readonly HttpClient? _client;
     private readonly CancellationTokenSource _stop = new();
@@ -40,7 +46,7 @@ public sealed class MetadataConflictsWindow : Window
     {
         _client=client ?? AppServices.SpaceSynchronizationClient;
         _remote=remote || AppServices.ServiceMode && _client is not null; _token=_stop.Token;
-        Title=_remote?"处理照片空间同步冲突":"处理同步冲突"; Width=700; Height=480; WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        Title=_remote?"处理照片空间同步冲突":"处理同步冲突"; Width=860; Height=510; MinWidth=690; MinHeight=420; WindowStartupLocation=WindowStartupLocation.CenterOwner;
         if (_remote) _proposed.Content="采用待处理修改";
         var layout=new DockPanel { Margin=new Thickness(16) };
         var help=new TextBlock { Text="同一字段在不同电脑上发生了修改，双方内容均已保留。选择一项后决定采用哪个版本；采纳修改会基于最新版本重新提交。此操作不会修改照片或视频原文件。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12) };
@@ -57,7 +63,13 @@ public sealed class MetadataConflictsWindow : Window
             var space=new Button { Content="照片空间冲突…",Margin=new Thickness(12,0,0,0) };
             space.Click+=(_,_)=>new MetadataConflictsWindow(remote:true) { Owner=this }.ShowDialog(); actions.Children.Add(space);
         }
-        bottom.Children.Add(actions); layout.Children.Add(bottom); layout.Children.Add(_items); Content=layout;
+        bottom.Children.Add(actions); layout.Children.Add(bottom);
+        _preview.Children.Add(_face);
+        _preview.Children.Add(_caption);
+        DockPanel.SetDock(_preview,Dock.Right);
+        layout.Children.Add(_preview);
+        _items.SelectionChanged+=async (_,_)=>await PreviewAsync();
+        layout.Children.Add(_items); Content=layout;
         AutomationProperties.SetAutomationId(_items,"MetadataConflicts");
         AutomationProperties.SetAutomationId(_proposed,"UseProposedMetadata");
         AutomationProperties.SetAutomationId(_current,"KeepCurrentMetadata");
@@ -65,6 +77,48 @@ public sealed class MetadataConflictsWindow : Window
         _refresh.Click+=async (_,_)=>await RefreshAsync(); Loaded+=async (_,_)=>await RefreshAsync();
         Closed+=(_,_)=> { _stop.Cancel(); _stop.Dispose(); };
     }
+    private async Task PreviewAsync()
+    {
+        var selection = ++_selection;
+        _face.Source = null;
+        _preview.Visibility = Visibility.Collapsed;
+        if (_items.SelectedItem is not ConflictRow row || row.Conflict.Proposed.Kind != "face-state") return;
+        var edit = row.Conflict.Proposed;
+        static string When(string utc) => DateTimeOffset.TryParse(utc, out var value)
+            ? value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "时间未知";
+        var times = $"人脸 #{edit.EntityId}\n待处理修改  {When(edit.UpdatedUtc)}\n当前版本  {When(row.Conflict.Current.UpdatedUtc)}";
+        _preview.Visibility = Visibility.Visible;
+        _caption.Text = times + "\n正在加载人脸…";
+        try
+        {
+            using var gateway = _remote && _client is not null ? new HttpIndexGateway(_client) : null;
+            var media = gateway ?? AppServices.Gateway as IMediaAssetGateway;
+            if (media is null) throw new InvalidOperationException();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            await using var stream = await media.OpenFaceThumbnailAsync(edit.EntityId, cancellationToken:deadline.Token);
+            if (stream is null) throw new FileNotFoundException();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes, deadline.Token);
+            if (_token.IsCancellationRequested || selection != _selection) return;
+            bytes.Position = 0;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 256;
+            image.StreamSource = bytes;
+            image.EndInit();
+            image.Freeze();
+            _face.Source = image;
+            _caption.Text = times;
+        }
+        catch (Exception)
+        {
+            if (!_token.IsCancellationRequested && selection == _selection)
+                _caption.Text = times + "\n人脸预览暂不可用，请刷新后重试。";
+        }
+    }
+
     private async Task RefreshAsync()
     {
         Busy(true);
@@ -106,6 +160,38 @@ public sealed class MetadataConflictsWindow : Window
                 using var response=await _client.PostAsJsonAsync("api/sync/v2/metadata-conflicts/resolve",
                     new MetadataConflictResolution(row.Conflict.OperationId,proposed,version,row.Conflict.Current.OperationId,_epoch),_token);
                 response.EnsureSuccessStatusCode();
+                if (AppServices.ServiceMode && row.Conflict.Current.Kind == "face-state" &&
+                    ReferenceEquals(_client, AppServices.SpaceSynchronizationClient))
+                {
+                    AppServices.QueueRemoteMirrorReconciliation("manual metadata committed");
+                    try
+                    {
+                        var expected = proposed ? row.Conflict.Proposed : row.Conflict.Current;
+                        var edits = await _client.GetFromJsonAsync<MetadataEdit[]>("api/sync/v1/metadata-edits", _token);
+                        var winner = edits?.SingleOrDefault(e => e.Kind == expected.Kind && e.EntityId == expected.EntityId &&
+                            e.Field == expected.Field && e.Value == expected.Value && e.ServerVersion >= version &&
+                            (!proposed || e.ServerVersion > version));
+                        if (winner is not null)
+                            await UiWork.RunDatabaseAsync(() =>
+                            {
+                                using var db = AppServices.Db.OpenIndependentConnection();
+                                using var tx = db.BeginTransaction();
+                                using var checkpoint = db.Command("SELECT epoch FROM mirror_checkpoint WHERE id=1");
+                                checkpoint.Transaction = tx;
+                                if (_epoch is null || checkpoint.ExecuteScalar() as string != _epoch) return;
+                                var local = db.GetMetadataEditConflicts(tx).SingleOrDefault(c => c.OperationId == row.Conflict.OperationId);
+                                if (local is null || local.Proposed != row.Conflict.Proposed ||
+                                    local.Current != row.Conflict.Current && local.Current != winner) return;
+                                db.MergeMetadataEditsInTransaction([winner], tx, applyOnlyChangedFields:true);
+                                if (db.ApplyMetadataConflictReceipt(new(local.OperationId, winner.ServerVersion), tx))
+                                    tx.Commit();
+                            }, _token);
+                    }
+                    catch (Exception ex)
+                    {
+                        Picer.Core.Logging.AppLogger.Warn($"Face conflict mirror refresh deferred; type={ex.GetType().Name}");
+                    }
+                }
             }
             else
             {

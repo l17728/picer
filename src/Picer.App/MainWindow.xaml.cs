@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -24,6 +25,9 @@ public partial class MainWindow : Window
     }
 
     private void VideoPlayerSettings_Click(object sender, RoutedEventArgs e) => Services.MediaPlayback.Configure();
+    private void MetadataConflicts_Click(object sender, RoutedEventArgs e) =>
+        new Views.MetadataConflictsWindow { Owner = this }.ShowDialog();
+
     private void RepairPhotoIndex_Click(object sender, RoutedEventArgs e)
     {
         new Views.IndexRepairWindow { Owner = this }.ShowDialog();
@@ -42,7 +46,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _mainVm = null!;
         _remoteMode = true;
-        Title = "Picer - 图片管理（远程）";
+        Title = $"Picer - 图片管理（远程） · {VersionLabel}";
         DataContext = null;
     }
 
@@ -52,28 +56,41 @@ public partial class MainWindow : Window
         
         _mainVm = mainVm;
         _remoteMode = AppServices.ServiceMode;
-        ApplyRemoteTitle();
+        ApplyLibraryTitle();
         DataContext = mainVm;
     }
 
-    private void ApplyRemoteTitle()
+    private static readonly string VersionLabel = FormatVersion(
+        typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
+
+    internal static string FormatVersion(string version)
     {
-        if (!AppServices.ServiceMode) return;
-        var endpoint = AppPaths.LoadIndexBackend().BaseUrl;
-        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var remoteEndpoint))
-            Title = $"Picer - 图片管理（远程：{remoteEndpoint.Host}{(remoteEndpoint.IsDefaultPort ? "" : ":" + remoteEndpoint.Port)}）";
+        var separator = version.LastIndexOfAny(['+', '.']);
+        if (version.Contains('+') && version.Length - separator - 1 == 40 &&
+            version[(separator + 1)..].All(Uri.IsHexDigit))
+            return $"v{version[..separator]} · {version.Substring(separator + 1, 7)}";
+        return $"v{version}";
+    }
+
+    private void ApplyLibraryTitle()
+    {
+        var mode = "";
+        if (_remoteMode)
+        {
+            var endpoint = AppPaths.LoadIndexBackend().BaseUrl;
+            mode = Uri.TryCreate(endpoint, UriKind.Absolute, out var remoteEndpoint)
+                ? $"（远程：{remoteEndpoint.Host}{(remoteEndpoint.IsDefaultPort ? "" : ":" + remoteEndpoint.Port)}）"
+                : "（远程）";
+        }
+        Title = $"Picer - 图片管理{mode} · {VersionLabel}";
     }
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         if (_initialized) return;
         _initialized = true;
         AiModelSettingsMenuItem.IsEnabled = !AppServices.ServiceMode;
-        if (_remoteMode)
-        {
-            var endpoint = AppPaths.LoadIndexBackend().BaseUrl;
-            if (Uri.TryCreate(endpoint, UriKind.Absolute, out var remoteEndpoint))
-                Title = $"Picer - 图片管理（远程：{remoteEndpoint.Host}{(remoteEndpoint.IsDefaultPort ? "" : ":" + remoteEndpoint.Port)}）";
-        }
+        if (_remoteMode) ApplyLibraryTitle();
         if (_remoteMode)
         {
             // The main window already contains the remote directory/search tabs.
@@ -399,7 +416,7 @@ public partial class MainWindow : Window
             relayContent.Children.Add(close);
             relayContent.Children.Add(_relayPanel);
             Content = relayContent;
-            Title = "Picer - 设备索引（Relay，只读）";
+            Title = $"Picer - 设备索引（Relay，只读） · {VersionLabel}";
         }
         catch (Exception exception)
         {

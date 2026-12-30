@@ -16,6 +16,15 @@ namespace Picer.E2E;
 public sealed class ServiceConnectionSetupTests
 {
     [Theory]
+    [InlineData("1.0.0", "v1.0.0")]
+    [InlineData("2.1.0-rc.1+abc1234567890123456789012345678901234567", "v2.1.0-rc.1 · abc1234")]
+    [InlineData("1.2.3+build.17", "v1.2.3+build.17")]
+    public void TitleVersionPreservesReleaseAndShortensCommit(string input, string expected)
+    {
+        Assert.Equal(expected, MainWindow.FormatVersion(input));
+    }
+
+    [Theory]
     [InlineData(true, true, false)]
     [InlineData(true, false, false)]
     [InlineData(false, false, false)]
