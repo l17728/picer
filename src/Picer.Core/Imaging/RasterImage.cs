@@ -182,7 +182,7 @@ public sealed class RasterImage : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(edge);
         if (Width > edge || Height > edge)
-            _image.Thumbnail(new MagickGeometry((uint)edge, (uint)edge));
+            _image.Scale(new MagickGeometry((uint)edge, (uint)edge));
     }
 
     public RasterImage Resize(int width, int height)

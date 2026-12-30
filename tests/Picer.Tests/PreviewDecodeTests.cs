@@ -6,6 +6,23 @@ namespace Picer.Tests;
 public sealed class PreviewDecodeTests
 {
     [Theory]
+    [InlineData(1001, 2002, 128, 256)]
+    [InlineData(2002, 1001, 256, 128)]
+    public void PreviewScalePreservesAspectAndCropPosition(int width, int height, int w, int h)
+    {
+        using var image = new RasterImage(width, height, new RgbPixel(35, 60, 80));
+        image.FitPreview(256);
+        Assert.Equal((w, h), (image.Width, image.Height));
+        for (var y = h / 2; y < h * .7; y++)
+            for (var x = w / 2; x < w * .7; x++)
+                image[x, y] = new RgbPixel(255, 255, 255);
+        using var crop = FaceThumbnailCropper.CropInPlace(image, new(0.5f, 0.5f, .2f, .2f));
+        using var result = RasterImage.Load(crop);
+        Assert.InRange(result[0, 0].B, (byte)75, (byte)85);
+        Assert.True(result[80, 80].B > 235);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DiskBudgetEvictsOnlyOldOwnedEntries(bool agent)
