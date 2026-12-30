@@ -62,6 +62,7 @@ public partial class ServiceBrowseViewModel : ObservableObject
     private Task? _thumbnailWorker;
     private long _thumbnailRequestTicks;
     private HashSet<int> _visibleThumbnailIndices = [];
+    private bool _thumbnailPageActive = true;
 
     public ObservableCollection<ServicePhotoItem> Items { get; } = [];
     public ObservableCollection<SourceFolder> Sources { get; } = [];
@@ -100,6 +101,7 @@ public partial class ServiceBrowseViewModel : ObservableObject
 
     public void ScheduleThumbnailPrefetch(IEnumerable<int>? visibleIndices = null)
     {
+        if (!_thumbnailPageActive || _browseLifetime.IsCancellationRequested) return;
         if (visibleIndices is not null) _visibleThumbnailIndices = visibleIndices.ToHashSet();
         _lookahead.Observe(_visibleThumbnailIndices.DefaultIfEmpty(-1).Min(), _visibleThumbnailIndices.Count);
         var visible = _visibleThumbnailIndices.Where(index => index >= 0 && index < Items.Count).Select(index => Items[index]).ToHashSet();
@@ -119,12 +121,29 @@ public partial class ServiceBrowseViewModel : ObservableObject
             _thumbnailWorker = PrefetchThumbnailsWhenIdleAsync();
     }
 
+    public void SetThumbnailPageActive(bool active)
+    {
+        if (_thumbnailPageActive == active) return;
+        _thumbnailPageActive = active;
+        if (!active)
+        {
+            _thumbnailPageCts?.Cancel();
+            return;
+        }
+
+        _thumbnailPageCts?.Dispose();
+        _thumbnailPageCts = _browseSession is { } session
+            ? CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token, _browseLifetime.Token)
+            : CancellationTokenSource.CreateLinkedTokenSource(_browseLifetime.Token);
+        ScheduleThumbnailPrefetch();
+    }
+
     private async Task PrefetchThumbnailsWhenIdleAsync()
     {
         try
         {
             await Task.Delay(750);
-            while (_thumbnailPageCts?.IsCancellationRequested != true)
+            while (_thumbnailPageActive && _thumbnailPageCts?.IsCancellationRequested != true)
             {
                 var remaining = Volatile.Read(ref _thumbnailRequestTicks) + TimeSpan.TicksPerMillisecond * 750 - DateTime.UtcNow.Ticks;
                 if (remaining > 0) { await Task.Delay(TimeSpan.FromTicks(remaining)); continue; }

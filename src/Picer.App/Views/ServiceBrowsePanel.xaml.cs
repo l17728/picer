@@ -42,6 +42,9 @@ public partial class ServiceBrowsePanel : UserControl
         ViewModel = viewModel;
         InitializeComponent();
         DataContext = ViewModel;
+        Loaded += (_, _) => ViewModel.SetThumbnailPageActive(IsVisible);
+        Unloaded += (_, _) => ViewModel.SetThumbnailPageActive(false);
+        IsVisibleChanged += (_, _) => ViewModel.SetThumbnailPageActive(IsVisible);
         if (readOnly) RepairIndexButton.Visibility = Visibility.Collapsed;
         // The remote tree is hierarchical even though the legacy XAML template
         // predates child directories.  Install the same hierarchical template

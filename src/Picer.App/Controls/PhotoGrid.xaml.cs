@@ -104,7 +104,6 @@ public partial class PhotoGrid : UserControl
 
     private void ScheduleGreedyPrefetch()
     {
-        if (!AppServices.ServiceMode) return;
         var viewport = FindViewportRange();
         _lookahead.Observe(viewport.First, viewport.Last - viewport.First + 1);
         var visibleNow = new HashSet<ImageItemViewModel>();
@@ -139,7 +138,7 @@ public partial class PhotoGrid : UserControl
         try
         {
             await Task.Delay(750);
-            while (AppServices.ServiceMode && IsVisible)
+            while (IsVisible)
             {
                 var idleDeadline = Volatile.Read(ref _lastPrefetchRequestTicks) + TimeSpan.TicksPerMillisecond * 750;
                 var remaining = idleDeadline - DateTime.UtcNow.Ticks;
@@ -369,9 +368,9 @@ public partial class PhotoGrid : UserControl
     private void Thumbnail_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: ImageItemViewModel image }) return;
+        ScheduleGreedyPrefetch();
         if (AppServices.ServiceMode)
         {
-            ScheduleGreedyPrefetch();
             if (!_visibleItems.Contains(image)) image.PauseThumbnailLoad();
         }
         else image.EnsureThumbnailLoad();

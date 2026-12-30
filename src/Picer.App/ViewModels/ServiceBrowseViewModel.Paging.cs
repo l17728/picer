@@ -41,6 +41,7 @@ public partial class ServiceBrowseViewModel
         _thumbnailPageCts?.Cancel();
         _thumbnailPageCts?.Dispose();
         _thumbnailPageCts = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token, _browseLifetime.Token);
+        if (!_thumbnailPageActive) _thumbnailPageCts.Cancel();
         Items.Clear();
         _warmedThumbnails.Clear();
         _thumbnailCacheChecked.Clear();

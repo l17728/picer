@@ -22,6 +22,7 @@ public partial class ImageItemViewModel : ObservableObject
     private BitmapImage? _thumbnail;
     private bool _isLoadingThumbnail;
     private bool _isWarmingThumbnail;
+    private bool _localThumbnailWarm;
     private int _thumbnailCacheState;
     private CancellationTokenSource? _thumbnailWarmCts;
     private bool _thumbnailPrefetch;
@@ -141,7 +142,7 @@ public partial class ImageItemViewModel : ObservableObject
         get
         {
             if (_thumbnail is not null) return true;
-            if (!_services.ServiceMode) return false;
+            if (!_services.ServiceMode) return Volatile.Read(ref _localThumbnailWarm);
             var state = Volatile.Read(ref _thumbnailCacheState);
             if (state != 0) return state == 1;
             var cached = _services.RemoteThumbnails.TryGet(_record) is not null;
@@ -198,23 +199,12 @@ public partial class ImageItemViewModel : ObservableObject
     /// <summary>Starts a best-effort background load for the next viewport.</summary>
     public void PrefetchThumbnail()
     {
-        if (_services.ServiceMode)
-        {
-            if (_thumbnail is null && !_isLoadingThumbnail && !_isWarmingThumbnail && CanRetryThumbnail)
-            {
-                _thumbnailWarmCts?.Dispose();
-                _thumbnailWarmCts = CancellationTokenSource.CreateLinkedTokenSource(_pageCancellation);
-                Volatile.Write(ref _isWarmingThumbnail, true);
-                _ = WarmRemoteThumbnailAsync(_thumbnailWarmCts);
-            }
-            return;
-        }
-        if (_thumbnail is null && !_isLoadingThumbnail && CanRetryThumbnail)
-        {
-            _thumbnailPaused = false;
-            Volatile.Write(ref _thumbnailPrefetch, true);
-            LoadThumbnailAsync(priorityToken: CancellationToken.None);
-        }
+        if (_thumbnail is not null || _isLoadingThumbnail || IsThumbnailWarming || !CanRetryThumbnail) return;
+        _thumbnailWarmCts?.Dispose();
+        _thumbnailWarmCts = CancellationTokenSource.CreateLinkedTokenSource(_pageCancellation);
+        Volatile.Write(ref _isWarmingThumbnail, true);
+        if (_services.ServiceMode) _ = WarmRemoteThumbnailAsync(_thumbnailWarmCts);
+        else _ = WarmLocalThumbnailAsync(_thumbnailWarmCts);
     }
 
     public void CancelThumbnailPrefetch()
@@ -261,6 +251,51 @@ public partial class ImageItemViewModel : ObservableObject
         }
     }
 
+    private async Task WarmLocalThumbnailAsync(CancellationTokenSource owner)
+    {
+        try
+        {
+            var path = !string.IsNullOrWhiteSpace(_previewPath) && File.Exists(_previewPath)
+                ? _previewPath
+                : !string.IsNullOrWhiteSpace(_record.ThumbPath) && File.Exists(_record.ThumbPath)
+                    ? _record.ThumbPath
+                    : null;
+            if (path is null)
+            {
+                Volatile.Write(ref _localThumbnailWarm, true);
+                return;
+            }
+
+            await Task.Run(() =>
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+                var buffer = new byte[64 * 1024];
+                while (stream.Read(buffer, 0, buffer.Length) > 0) owner.Token.ThrowIfCancellationRequested();
+            }, owner.Token).ConfigureAwait(false);
+            Volatile.Write(ref _localThumbnailWarm, true);
+            _thumbnailRetries.RecordSuccess(Id);
+        }
+        catch (OperationCanceledException) when (owner.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (!owner.IsCancellationRequested)
+            {
+                _thumbnailRetries.RecordFailure(Id, DateTimeOffset.UtcNow);
+                AppLogger.Info($"Local thumbnail disk warm failed; id={Id}; errorType={exception.GetType().Name}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_thumbnailWarmCts, owner))
+            {
+                _thumbnailWarmCts = null;
+                Volatile.Write(ref _isWarmingThumbnail, false);
+            }
+            owner.Dispose();
+        }
+    }
+
     public void PauseThumbnailLoad()
     {
         _thumbnailPaused = true;
@@ -272,6 +307,7 @@ public partial class ImageItemViewModel : ObservableObject
     {
         if (!IsVideo || string.IsNullOrWhiteSpace(path)) return;
         _previewPath = path;
+        Volatile.Write(ref _localThumbnailWarm, false);
         _thumbnail = null;
         _isLoadingThumbnail = false;
         OnPropertyChanged(nameof(Thumbnail));
@@ -301,6 +337,7 @@ public partial class ImageItemViewModel : ObservableObject
             if (imagePaths.Count == 0 && VideoRecord is { } video && _videoPreviewLoader is not null)
             {
                 _previewPath = await _videoPreviewLoader(video, cts.Token);
+                Volatile.Write(ref _localThumbnailWarm, false);
                 imagePaths = await Task.Run(GetImagePaths, cts.Token);
             }
             Task<Stream?> OpenRemote(CancellationToken token) => !IsVideo

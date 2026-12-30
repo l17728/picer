@@ -37,7 +37,7 @@ public static class ThumbnailPresenter
 
     private static void ScheduleWindowPrefetch(Image image)
     {
-        if (!AppServices.ServiceMode || FindItemsControl(image) is not { } owner) return;
+        if (FindItemsControl(image) is not { } owner) return;
         WindowPrefetchers.GetValue(owner, value => new WindowPrefetch(value)).Schedule();
     }
 
