@@ -415,6 +415,32 @@ public static partial class AppServices
 
     private static async Task SyncRemoteMirrorCoreAsync(CancellationToken cancellationToken, bool requireMetadataSync, bool publishPendingEdits = true)
     {
+        for (var retry = 0; ; retry++)
+        {
+            var attempt = new MirrorAttempt();
+            try
+            {
+                await RunMirrorPassAsync(attempt, cancellationToken, requireMetadataSync, publishPendingEdits && retry == 0).ConfigureAwait(false);
+                await attempt.FinishAsync(Volatile.Read(ref _remoteMediaBootstrapped), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                attempt.Fail(ex);
+                await attempt.FinishAsync(false, cancellationToken).ConfigureAwait(false);
+                if (retry != 0 || !IsExpiredRead(ex) || !attempt.CanRestartRead) throw;
+                // The old scope is disposed. Restart from the last committed checkpoint without resending edits.
+                AppLogger.Info("MirrorSync restarting expired read snapshot");
+            }
+        }
+    }
+
+    private static bool IsExpiredRead(Exception error) =>
+        MirrorFailure.From(error, MirrorStage.Idle, Guid.Empty, 0).Issue is MirrorIssue.SnapshotExpired or MirrorIssue.SnapshotRequired;
+
+    private static async Task RunMirrorPassAsync(MirrorAttempt attempt, CancellationToken cancellationToken, bool requireMetadataSync, bool publishPendingEdits)
+    {
         var mirrorGateway = ServiceMode ? Gateway : SyncGateway;
         if (mirrorGateway is null)
         {
@@ -425,31 +451,51 @@ public static partial class AppServices
         {
             if (ServiceMode)
             {
+                attempt.Step(MirrorStage.FaceQueue);
                 try { await SyncClient.ResumeFaceClassificationAsync(Db, cancellationToken).ConfigureAwait(false); }
                 catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
                 {
+                    if (IsExpiredRead(exception)) throw;
+                    if (!requireMetadataSync) attempt.Fail(exception);
                     AppLogger.Warn("Face classification publication is pending; errorType=" + exception.GetType().Name);
                     if (requireMetadataSync) throw;
                     QueueRemoteMirrorReconciliation("remote mirror sync failed");
                 }
             }
+            attempt.Step(MirrorStage.Descriptions);
             try { await SyncClient.PushDescriptionsAsync(Db, cancellationToken).ConfigureAwait(false); }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or InvalidDataException)
-            { AppLogger.Warn("Description publication is pending; errorType=" + exception.GetType().Name); if (requireMetadataSync) throw; }
+            {
+                if (IsExpiredRead(exception)) throw;
+                if (!requireMetadataSync) attempt.Fail(exception);
+                AppLogger.Warn("Description publication is pending; errorType=" + exception.GetType().Name);
+                if (requireMetadataSync) throw;
+            }
+            attempt.Step(MirrorStage.MetadataEdits);
             try { await SyncClient.PushMetadataEditsAsync(Db, cancellationToken).ConfigureAwait(false); }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException)
-            { AppLogger.Warn("Manual metadata publication is pending; errorType=" + exception.GetType().Name); if (requireMetadataSync) throw; }
+            {
+                if (IsExpiredRead(exception)) throw;
+                if (!requireMetadataSync) attempt.Fail(exception);
+                AppLogger.Warn("Manual metadata publication is pending; errorType=" + exception.GetType().Name);
+                if (requireMetadataSync) throw;
+            }
+            attempt.Step(MirrorStage.FaceReviews);
             try { await SyncClient.PushFaceReviewDecisionsAsync(Db, cancellationToken).ConfigureAwait(false); }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
+                if (IsExpiredRead(exception)) throw;
+                if (!requireMetadataSync) attempt.Fail(exception);
                 AppLogger.Warn("Face review publication is pending; errorType=" + exception.GetType().Name);
                 if (requireMetadataSync) throw;
             }
         }
+        attempt.Step(MirrorStage.Sources);
         var sources = await mirrorGateway.ListSourcesAsync(cancellationToken).ConfigureAwait(false);
         await using var readScope = new GatewayReadSnapshotScope(mirrorGateway);
         try
         {
+            attempt.Step(MirrorStage.Preferences);
             var preferences = SyncClient is not null
                 ? await SyncClient.GetDirectoryClassificationAsync(cancellationToken).ConfigureAwait(false)
                 : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -458,11 +504,14 @@ public static partial class AppServices
         }
         catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException)
         {
+            if (IsExpiredRead(exception)) throw;
+            if (!requireMetadataSync) attempt.Fail(exception);
             AppLogger.Warn("Remote directory classification preferences unavailable; errorType=" + exception.GetType().Name);
             if (requireMetadataSync) throw;
         }
+        attempt.Step(MirrorStage.Changes);
         var incremental = await RefreshChangedMediaAsync(mirrorGateway, sources, cancellationToken).ConfigureAwait(false);
-        if (incremental.Supported && incremental.Checkpoint?.MetadataRevision == incremental.MetadataRevision)
+        if (incremental.Supported && incremental.Checkpoint?.MetadataRevision == incremental.MetadataRevision && !incremental.Reset)
         {
             Volatile.Write(ref _remoteMediaBootstrapped, true);
             return;
@@ -473,6 +522,7 @@ public static partial class AppServices
         // upgraded; each collection is optional and can be retried on the next sync.
         try
         {
+            attempt.Step(MirrorStage.Tags);
             var tags = await mirrorGateway.ListTagsAsync(cancellationToken).ConfigureAwait(false);
             await UiWork.RunDatabaseAsync("RemoteMirror.Tags", () =>
             {
@@ -482,12 +532,15 @@ public static partial class AppServices
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
         {
+            if (IsExpiredRead(ex)) throw;
+            if (!requireMetadataSync) attempt.Fail(ex);
             AppLogger.Warn("Remote tag metadata is unavailable; errorType=" + ex.GetType().Name);
             metadataComplete = false;
             if (requireMetadataSync) throw;
         }
         try
         {
+            attempt.Step(MirrorStage.Albums);
             var albums = await mirrorGateway.ListAlbumsAsync(cancellationToken).ConfigureAwait(false);
             await UiWork.RunDatabaseAsync("RemoteMirror.Albums", () =>
             {
@@ -498,12 +551,15 @@ public static partial class AppServices
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
         {
+            if (IsExpiredRead(ex)) throw;
+            if (!requireMetadataSync) attempt.Fail(ex);
             AppLogger.Warn("Remote album metadata is unavailable; errorType=" + ex.GetType().Name);
             metadataComplete = false;
             if (requireMetadataSync) throw;
         }
         try
         {
+            attempt.Step(MirrorStage.People);
             var people = await mirrorGateway.ListPeopleAsync(cancellationToken).ConfigureAwait(false);
             await UiWork.RunDatabaseAsync("RemoteMirror.People", () =>
             {
@@ -513,12 +569,15 @@ public static partial class AppServices
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
         {
+            if (IsExpiredRead(ex)) throw;
+            if (!requireMetadataSync) attempt.Fail(ex);
             AppLogger.Warn("Remote people metadata is unavailable; errorType=" + ex.GetType().Name);
             metadataComplete = false;
             if (requireMetadataSync) throw;
         }
         foreach (var source in incremental.Supported ? [] : sources)
         {
+            attempt.Step(MirrorStage.Images);
             var localSource = await UiWork.RunDatabaseAsync("RemoteMirror.AddSource",
                 () =>
                 {
@@ -552,6 +611,7 @@ public static partial class AppServices
                 do
                 {
                     await ForegroundReads.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    attempt.Step(MirrorStage.Videos);
                     var page = await mirrorGateway.ListVideosAsync(source.Id, 500, cursor, cancellationToken).ConfigureAwait(false);
                     foreach (var batch in page.Items.Chunk(50))
                     {
@@ -567,8 +627,11 @@ public static partial class AppServices
             }
             catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             {
+                if (IsExpiredRead(ex)) throw;
                 if (requireMetadataSync) throw;
-                AppLogger.Warn("Remote video mirror deferred; image metadata sync will continue: " + ex.Message);
+                attempt.Fail(ex);
+                metadataComplete = false;
+                AppLogger.Warn("Remote video mirror deferred; image metadata sync will continue; type=" + ex.GetType().Name);
             }
         }
         try
@@ -576,6 +639,7 @@ public static partial class AppServices
             // Apply relationships only after all mirrored media rows exist; the
             // foreign keys intentionally protect against partial remote syncs.
             await ForegroundReads.WaitAsync(cancellationToken).ConfigureAwait(false);
+            attempt.Step(MirrorStage.Metadata);
             var httpMirror = mirrorGateway as HttpIndexGateway;
             var metadata = httpMirror is null
                 ? await mirrorGateway.GetMetadataAsync(cancellationToken).ConfigureAwait(false)
@@ -585,6 +649,7 @@ public static partial class AppServices
             // 30-second refreshes keep the existing vectors via COALESCE.
             if (httpMirror is not null && metadata.Faces.Count > 0)
             {
+                attempt.Step(MirrorStage.FaceVectors);
                 var missingModelVectors = await UiWork.RunDatabaseAsync("RemoteMirror.VectorCoverage", () => metadata.Faces.Select(face => face.ModelVersion)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Any(model => VisionRepository.GetFaceEmbeddingCount(model) == 0), cancellationToken).ConfigureAwait(false);
@@ -598,11 +663,16 @@ public static partial class AppServices
             // Face rows are part of the mirrored index, not local-only state. They
             // must be applied before assignments so the same people/faces are
             // visible in the remote client and can be searched there.
+            attempt.Step(MirrorStage.Relationships);
             if (incremental.Supported && !IsDescriptionRunning)
                 await UiWork.RunDatabaseAsync("RemoteMirror.ReconcileRelationships", () =>
                     Db.ReconcileMirroredPhotoMetadata(metadata, authoritativeCatalog: ServiceMode && incremental.Supported), cancellationToken).ConfigureAwait(false);
             else if (incremental.Supported)
+            {
+                metadataComplete = false;
                 Picer.Core.Logging.AnalysisDiagnosticLog.Info("Remote mirror relationship reconcile deferred while directory description is running");
+            }
+            attempt.Step(MirrorStage.Faces);
             await UiWork.RunDatabaseAsync("RemoteMirror.FaceState", () =>
             {
                 using var transaction = Db.BeginTransaction();
@@ -610,13 +680,16 @@ public static partial class AppServices
                 Db.ReplaceMirroredFaceWorkflow(metadata, transaction);
                 transaction.Commit();
             }, cancellationToken).ConfigureAwait(false);
+            attempt.Step(MirrorStage.Training);
             if (metadata.FaceTrainingArtifacts is not null && metadata.FacePersonPrototypes is not null &&
                 metadata.FacePersonPolicies is not null && metadata.FaceModelSettings is not null)
                 await UiWork.RunDatabaseAsync("RemoteMirror.FaceTrainingMetadata", () =>
                     Db.UpsertMirroredFaceTrainingMetadata(metadata), cancellationToken).ConfigureAwait(false);
+            attempt.Step(MirrorStage.VideoMetadata);
             await UiWork.RunDatabaseAsync("RemoteMirror.VideoMetadata", () =>
                 Db.UpsertMirroredVideoMetadata(metadata, authoritative: ServiceMode && incremental.Supported), cancellationToken).ConfigureAwait(false);
             AppLogger.Info($"Remote metadata applied: scenes={metadata.SceneGroupDescriptionsOrEmpty.Count}; analyses={metadata.CloudVisionAnalysesOrEmpty.Count}; faces={metadata.Faces.Count}; videoKeyframes={metadata.VideoKeyframes.Count}; videoFaces={metadata.VideoFacesOrEmpty.Count}");
+            attempt.Step(MirrorStage.Links);
             foreach (var batch in metadata.AlbumImages.Chunk(250))
                 await UiWork.RunDatabaseAsync("RemoteMirror.AlbumLinks", () =>
                     Db.UpsertMirroredAlbumLinks(batch, cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -629,10 +702,13 @@ public static partial class AppServices
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
+            if (IsExpiredRead(ex)) throw;
+            if (!requireMetadataSync) attempt.Fail(ex);
             if (requireMetadataSync) throw;
             AppLogger.Warn("Remote metadata links are unavailable; errorType=" + ex.GetType().Name);
             metadataComplete = false;
         }
+        attempt.Step(MirrorStage.Checkpoint);
         if (metadataComplete && incremental.Checkpoint is { } completedCheckpoint)
             await UiWork.RunDatabaseAsync("RemoteMirror.MetadataCheckpoint", () =>
                 Db.SaveMirrorCheckpoint(completedCheckpoint with { MetadataRevision = incremental.MetadataRevision }), cancellationToken).ConfigureAwait(false);

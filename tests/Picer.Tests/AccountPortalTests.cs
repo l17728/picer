@@ -118,6 +118,16 @@ public sealed class AccountPortalTests
                 Assert.Contains("8148", json);
                 Assert.DoesNotContain(session.AccessToken, json);
             }
+            var mirror = new MirrorDiagnostic(null, null,
+                MirrorFailure.From(new InvalidOperationException("manual_edits_still_pending"), MirrorStage.PendingCheck, Guid.NewGuid(), 42),
+                1, true, true, new(1, 2, 0, 46, 47, 0, 0, 73, 0, false, 26, 0, 0), null);
+            using (var extended = await SignedPost(http, deviceKey, origin, endpoint, report with { Mirror = mirror }, session.AccessToken))
+            {
+                Assert.Equal(HttpStatusCode.OK, extended.StatusCode);
+                var id = await extended.Content.ReadFromJsonAsync<string>();
+                var saved = Assert.Single(Directory.GetFiles(Path.Combine(root, "service", "gui-diagnostics"), "*-" + id + ".json"));
+                Assert.Contains("\"Pending\":93", await File.ReadAllTextAsync(saved));
+            }
             using (var invalid = await SignedPost(http, deviceKey, origin, endpoint, new { path = "private" }, session.AccessToken))
                 Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
             using (var crossSpace = await SignedGet(http, deviceKey, origin, "/spaces/" + Guid.NewGuid().ToString("N") + "/api/gateway/v1/images", session.AccessToken))

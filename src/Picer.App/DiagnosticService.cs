@@ -13,7 +13,7 @@ namespace Picer.App;
 
 public sealed record DiagnosticReport(DateTime CreatedUtc, string AppVersion, string Os, string Architecture, string DotNet,
     int DatabaseVersion, string DatabaseIntegrity, IReadOnlyDictionary<string, long> Counts, string StorageScheme,
-    IReadOnlyList<DiagnosticComponent> Components, IReadOnlyDictionary<string, string> LocalAiSettings);
+    IReadOnlyList<DiagnosticComponent> Components, IReadOnlyDictionary<string, string> LocalAiSettings, Picer.Core.Identity.MirrorDiagnostic? Mirror = null);
 public sealed record DiagnosticComponent(string Name, bool Ready, string State, long Bytes, string License);
 public sealed record CacheArea(string Id, string Name, string Path, long Bytes, bool CanClear, string Note);
 
@@ -61,7 +61,7 @@ public sealed partial class DiagnosticService(PicerDatabase database, IStoragePr
         settings["ChineseClip"] = File.Exists(AppPaths.ChineseClipModelPath) ? "bundled" : "missing";
         return new(DateTime.UtcNow, typeof(DiagnosticService).Assembly.GetName().Version?.ToString() ?? "unknown",
             RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString(), Environment.Version.ToString(), version, integrity,
-            counts, storage.Scheme, runtime.Select(x => new DiagnosticComponent(x.Spec.Name, x.Ready, x.State, x.Spec.Bytes, x.Spec.License)).ToArray(), settings);
+            counts, storage.Scheme, runtime.Select(x => new DiagnosticComponent(x.Spec.Name, x.Ready, x.State, x.Spec.Bytes, x.Spec.License)).ToArray(), settings, AppServices.ReadMirrorDiagnostic());
     }
 
     public async Task ExportJsonAsync(string path, CancellationToken cancellationToken = default) =>
@@ -70,6 +70,14 @@ public sealed partial class DiagnosticService(PicerDatabase database, IStoragePr
     {
         var report = await BuildReportAsync(cancellationToken: cancellationToken); var rows = new List<(string, string)> { ("createdUtc", report.CreatedUtc.ToString("O")), ("appVersion", report.AppVersion), ("os", report.Os), ("architecture", report.Architecture), ("dotnet", report.DotNet), ("databaseVersion", report.DatabaseVersion.ToString()), ("databaseIntegrity", report.DatabaseIntegrity), ("storageScheme", report.StorageScheme) };
         rows.AddRange(report.Counts.Select(x => ($"count.{x.Key}", x.Value.ToString()))); rows.AddRange(report.Components.Select(x => ($"component.{x.Name}", x.Ready ? "ready" : x.State)));
+        if (report.Mirror is { } mirror)
+        {
+            rows.Add(("mirror.pending", mirror.Counts.Pending.ToString()));
+            rows.Add(("mirror.lastPullUtc", mirror.LastPullUtc?.ToString("O") ?? ""));
+            rows.Add(("mirror.lastSuccessUtc", mirror.LastSuccessUtc?.ToString("O") ?? ""));
+            rows.Add(("mirror.lastIssue", mirror.LastFailure?.Issue.ToString() ?? ""));
+            rows.Add(("mirror.lastStage", mirror.LastFailure?.Stage.ToString() ?? ""));
+        }
         await File.WriteAllLinesAsync(path, new[] { "key,value" }.Concat(rows.Select(x => $"{Csv(x.Item1)},{Csv(x.Item2)}")), cancellationToken);
     }
     public async Task CreateDiagnosticPackageAsync(string path, CancellationToken cancellationToken = default)

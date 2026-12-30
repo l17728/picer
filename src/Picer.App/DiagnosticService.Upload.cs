@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.RegularExpressions;
 using Picer.Core.Identity;
 
@@ -35,6 +35,6 @@ public sealed partial class DiagnosticService
         }
         return new(Version.Parse(report.AppVersion), report.DatabaseVersion, report.DatabaseIntegrity == "ok",
             counts["images"], counts["people"], counts["faces"], counts["videos"], counts["clipVectors"],
-            counts["florenceResults"], counts["sceneDescriptions"], report.Components.Count(c => !c.Ready), failures.ToArray());
+            counts["florenceResults"], counts["sceneDescriptions"], report.Components.Count(c => !c.Ready), failures.ToArray(), report.Mirror);
     }
 }

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Picer.Core.Identity;
 
 namespace Picer.IndexService.Identity;
@@ -20,6 +20,14 @@ internal sealed class GuiDiagnosticInbox(string directory)
             report.Failures.Any(x => x is null || x.Trace == Guid.Empty || x.MediaId <= 0 ||
                 x.ElapsedMs < 0 || x.Status is < 0 or > 599)) return Results.BadRequest();
 
+        if (report.Mirror is { } mirror)
+        {
+            if (mirror.Counts is not { Pending: >= 0 } || mirror.ConsecutiveFailures < 0 ||
+                mirror.Catalog is { MissingAlbumLinks: < 0 } or { MissingTagLinks: < 0 }) return Results.BadRequest();
+            if (mirror.LastFailure is { } failure && (!Enum.IsDefined(failure.Stage) || !Enum.IsDefined(failure.Issue) ||
+                failure.Trace == Guid.Empty || failure.ElapsedMs < 0 || failure.HttpStatus is < 0 or > 599))
+                return Results.BadRequest();
+        }
         var id = Guid.NewGuid().ToString("N");
         lock (_gate)
         {

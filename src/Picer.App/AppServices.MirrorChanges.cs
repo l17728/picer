@@ -9,7 +9,7 @@ namespace Picer.App;
 
 public static partial class AppServices
 {
-    internal sealed record MirrorRefresh(bool Supported, MirrorCheckpoint? Checkpoint, long MetadataRevision);
+    internal sealed record MirrorRefresh(bool Supported, MirrorCheckpoint? Checkpoint, long MetadataRevision, bool Reset = false);
 
     internal static async Task<MirrorRefresh> RefreshChangedMediaAsync(IIndexGateway gateway,
         IReadOnlyList<SourceFolder> sources, CancellationToken cancellationToken)
@@ -122,7 +122,7 @@ public static partial class AppServices
         }
         // Never checkpoint an incomplete page or a failed cleanup. Replay is idempotent.
         await UiWork.RunDatabaseAsync("RemoteMirror.CommitCheckpoint", () => Db.SaveMirrorCheckpoint(updated), cancellationToken).ConfigureAwait(false);
-        return new(true, updated, metadataRevision);
+        return new(true, updated, metadataRevision, reset);
     }
 
     private static async Task RemoveMirroredReferenceAsync(string kind, long id, CancellationToken token)

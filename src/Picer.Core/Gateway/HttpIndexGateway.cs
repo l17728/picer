@@ -82,7 +82,7 @@ public sealed partial class HttpIndexGateway : IIndexGateway, IMediaAssetGateway
             token => _client.PostAsJsonAsync("api/gateway/v1/changes", request, Json, token), cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
             throw new NotSupportedException("mirror_change_feed_unavailable");
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, cancellationToken);
         var page = await response.Content.ReadFromJsonAsync<GatewayChangePage>(Json, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidDataException("mirror_change_feed_empty");
         if (!page.ResetRequired) Volatile.Write(ref _mirrorEpoch, page.Epoch);
@@ -268,10 +268,10 @@ public sealed partial class HttpIndexGateway : IIndexGateway, IMediaAssetGateway
             try
             {
                 var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json, cancellationToken).ConfigureAwait(false);
-                if (body.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.String)
+                if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.String)
                 {
                     var error = errorElement.GetString();
-                    if (error is "face_model_mismatch" or "video_people_keyframes_required" or "video_people_requires_insightface_model")
+                    if (error is "read_snapshot_expired" or "read_snapshot_required" or "face_model_mismatch" or "video_people_keyframes_required" or "video_people_requires_insightface_model")
                     {
                         diagnostic = $" ({error}";
                         if (error == "face_model_mismatch" &&

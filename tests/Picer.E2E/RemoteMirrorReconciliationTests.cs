@@ -9,6 +9,35 @@ namespace Picer.E2E;
 public sealed class RemoteMirrorReconciliationTests
 {
     [Fact]
+    public void OnlyKnownMissingTargetsCanDelayAnIdleRetry()
+    {
+        var now = DateTime.UtcNow;
+        var failure = Picer.Core.Identity.MirrorFailure.From(new InvalidOperationException("mirror_catalog_missing"),
+            Picer.Core.Identity.MirrorStage.PendingCheck, Guid.NewGuid(), 8);
+        var state = new Picer.Core.Identity.MirrorDiagnostic(now, null, failure, 1, true, true,
+            new(5, 7, 0, 46, 47, 0, 0, 73, 2, false, 26, 0, 0),
+            new(now, 5, 7, true, 46, 47));
+        Assert.True(AppServices.WaitingForCatalog(state, now));
+        Assert.False(AppServices.WaitingForCatalog(state, now.AddMinutes(30)));
+        Assert.False(AppServices.WaitingForCatalog(state with { Counts = state.Counts with { TagLinks = 48 } }, now));
+        Assert.False(AppServices.WaitingForCatalog(state with { Counts = state.Counts with { StagedFaces = true } }, now));
+        Assert.False(AppServices.WaitingForCatalog(state with { Counts = state.Counts with { MetadataRevision = 8 } }, now));
+    }
+
+    [Fact]
+    public void DiagnosticStatusSeparatesUnconfirmedLinksAndReviews()
+    {
+        var state = new Picer.Core.Identity.MirrorDiagnostic(null, null, null, 1, true, true,
+            new(5, 7, 0, 46, 47, 0, 0, 73, 2, false, 26, 0, 0),
+            new(DateTime.UtcNow, 5, 7, true, 46, 47));
+        var text = Picer.App.Views.DiagnosticCenterWindow.DescribeMirror(state);
+        Assert.Contains("待处理 93 条", text);
+        Assert.Contains("人脸待复核 73", text);
+        Assert.Contains("云端缺少关联目标", text);
+        Assert.Contains("版本相同", text);
+    }
+
+    [Fact]
     public void StartupDiscoversClaimedJournalAndUnappliedReceipt()
     {
         var root = Path.Combine(Path.GetTempPath(), "picer-startup-journal-" + Guid.NewGuid().ToString("N"));

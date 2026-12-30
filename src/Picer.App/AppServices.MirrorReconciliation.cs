@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using Picer.Core.Logging;
+using Picer.Core.Identity;
 
 namespace Picer.App;
 
@@ -10,7 +11,7 @@ public static partial class AppServices
     private static int _mirrorReconciliationRequested;
     private static int _mirrorReconciliationWorkerRunning;
     private static Task? _mirrorReconciliationWorker;
-    private static string MirrorReconciliationMarkerPath => Path.Combine(AppPaths.DataRoot, "remote-mirror-reconciliation.pending");
+    private static string MirrorReconciliationMarkerPath => Path.Combine(RemoteDataRoot, "remote-mirror-reconciliation.pending");
 
     public static void QueueManualMetadataSync(string reason)
     {
@@ -30,7 +31,7 @@ public static partial class AppServices
         if (!ServiceMode) return;
         try
         {
-            Directory.CreateDirectory(AppPaths.DataRoot);
+            Directory.CreateDirectory(RemoteDataRoot);
             var temporary = MirrorReconciliationMarkerPath + ".tmp";
             File.WriteAllText(temporary, "pending\n", Encoding.UTF8);
             File.Move(temporary, MirrorReconciliationMarkerPath, overwrite: true);
@@ -57,6 +58,9 @@ public static partial class AppServices
         try
         {
             var pending = SyncClient is { CanPublishAccountEdits: true } ? ReadPendingManualEdits(Db) : default;
+            var legacy = Path.Combine(AppPaths.DataRoot, "remote-mirror-reconciliation.pending");
+            if (legacy != MirrorReconciliationMarkerPath && File.Exists(legacy))
+                File.Move(legacy, MirrorReconciliationMarkerPath, overwrite: true);
             if (pending.Descriptions) QueueDescriptionSync();
             if (pending.Metadata || File.Exists(MirrorReconciliationMarkerPath))
                 QueueRemoteMirrorReconciliation("startup pending marker");
@@ -82,6 +86,30 @@ public static partial class AppServices
         return reader.Read() ? (reader.GetBoolean(0), reader.GetBoolean(1) || staged) : default;
     }
 
+    internal static bool WaitingForCatalog(MirrorDiagnostic state, DateTime now)
+    {
+        var counts = state.Counts;
+        return state.CanPublish && state.LastFailure?.Issue == MirrorIssue.MissingCatalog &&
+            state.Catalog is { EpochMatches: true } check && check.Utc <= now && now - check.Utc < TimeSpan.FromMinutes(30) &&
+            check.RemoteMedia == counts.MediaRevision && check.RemoteMetadata == counts.MetadataRevision &&
+            counts.Pending > 0 && !counts.StagedFaces && counts.FaceQueue == 0 && counts.OtherEdits == 0 &&
+            counts.Descriptions == 0 && counts.AlbumLinks == check.MissingAlbumLinks && counts.TagLinks == check.MissingTagLinks;
+    }
+
+    private static async Task ReconcileOnceAsync(CancellationToken token)
+    {
+        // This only throttles the idle retry worker. Explicit sync, fresh edits and
+        // incoming space notifications still use the normal publication path.
+        if (Volatile.Read(ref _mirrorReconciliationRequested) == 0 &&
+            ReadHistory().Failure?.Issue == MirrorIssue.MissingCatalog &&
+            ReadMirrorDiagnostic() is { } state && WaitingForCatalog(state, DateTime.UtcNow))
+        {
+            AppLogger.Info("MirrorSync waiting for missing catalog targets; local edits retained");
+            return;
+        }
+        await SyncRemoteMirrorAsync(token, requireMetadataSync: true, scheduleRetryOnFailure: false).ConfigureAwait(false);
+    }
+
     private static async Task RunRemoteMirrorReconciliationAsync()
     {
         var token = MirrorReconciliationLifetime.Token;
@@ -91,10 +119,10 @@ public static partial class AppServices
             {
                 Interlocked.Exchange(ref _mirrorReconciliationRequested, 0);
                 await RetryRemoteMirrorUntilSuccessAsync(
-                    syncToken => SyncRemoteMirrorAsync(syncToken, requireMetadataSync: true, scheduleRetryOnFailure: false),
+                    ReconcileOnceAsync,
                     token,
                     Task.Delay,
-                    exception => AppLogger.Warn($"Remote mirror reconciliation retry deferred; errorType={exception.GetType().Name}"),
+                    exception => AppLogger.Warn($"Remote mirror reconciliation retry deferred; issue={Picer.Core.Identity.MirrorFailure.From(exception, Picer.Core.Identity.MirrorStage.PendingCheck, Guid.Empty, 0).Issue}; errorType={exception.GetType().Name}"),
                     () =>
                     {
                         try

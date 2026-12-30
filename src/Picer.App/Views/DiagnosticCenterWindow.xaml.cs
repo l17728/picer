@@ -8,10 +8,10 @@ namespace Picer.App.Views;
 public partial class DiagnosticCenterWindow : Window
 {
     private readonly DiagnosticService _service;
-    public DiagnosticCenterWindow(DiagnosticService service) { InitializeComponent(); _service = service; StatusText.Text = "正在后台统计缓存…"; Loaded += async (_, _) => { await RefreshCachesAsync(); await CheckRelayAsync(); }; }
+    public DiagnosticCenterWindow(DiagnosticService service) { InitializeComponent(); _service = service; StatusText.Text = "正在后台统计缓存…"; Loaded += async (_, _) => { MirrorPanel.Visibility = AppServices.ServiceMode ? Visibility.Visible : Visibility.Collapsed; await RefreshMirrorAsync(); await RefreshCachesAsync(); await CheckRelayAsync(); }; }
     private async void Check_Click(object sender, RoutedEventArgs e)
     {
-        SetBusy(true); try { var report = await _service.BuildReportAsync(new Progress<string>(x => StatusText.Text = x)); Components.ItemsSource = report.Components.Select(x => new ComponentRow(x.Name, x.Ready, x.State, FormatBytes(x.Bytes), x.License)).ToArray(); StatusText.Text = $"检查完成：数据库 v{report.DatabaseVersion}，完整性 {report.DatabaseIntegrity}；组件 {report.Components.Count(x => x.Ready)}/{report.Components.Count} 就绪。"; } catch (Exception ex) { StatusText.Text = $"健康检查失败：{ex.Message}"; } finally { SetBusy(false); }
+        SetBusy(true); try { var report = await _service.BuildReportAsync(new Progress<string>(x => StatusText.Text = x)); if (report.Mirror is { } mirror) MirrorText.Text = DescribeMirror(mirror); Components.ItemsSource = report.Components.Select(x => new ComponentRow(x.Name, x.Ready, x.State, FormatBytes(x.Bytes), x.License)).ToArray(); StatusText.Text = $"检查完成：数据库 v{report.DatabaseVersion}，完整性 {report.DatabaseIntegrity}；组件 {report.Components.Count(x => x.Ready)}/{report.Components.Count} 就绪。"; } catch (Exception ex) { StatusText.Text = $"健康检查失败：{ex.Message}"; } finally { SetBusy(false); }
     }
     private async void ProbeServices_Click(object sender, RoutedEventArgs e)
     {
@@ -42,6 +42,81 @@ public partial class DiagnosticCenterWindow : Window
         catch (Exception) { ServiceStatus.Text = "暂时无法查询索引中继状态。"; }
     }
 
+    internal static string DescribeMirror(MirrorDiagnostic state)
+    {
+        static string When(DateTime? value) => value?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "暂无记录";
+        var c = state.Counts;
+        var lines = new List<string>
+        {
+            $"最近拉取 {When(state.LastPullUtc)}　最近同步完成 {When(state.LastSuccessUtc)}　连续未完成 {state.ConsecutiveFailures} 次" +
+                (state.RetryPending ? "　等待重试" : ""),
+            $"待处理 {c.Pending} 条（描述 {c.Descriptions}、相册关联 {c.AlbumLinks}、标签关联 {c.TagLinks}、人物等 {c.OtherEdits}、人脸队列 {c.FaceQueue}）" +
+                (c.StagedFaces ? "　另有暂存人脸操作" : "") + (state.CanPublish ? "" : "　未启用账号编辑上传"),
+            $"人脸待复核 {c.FaceReviews}　元数据冲突 {c.Conflicts}　场景正文 {c.SceneTexts}　布局 {c.SceneLayouts}　成员不完整 {c.MissingSceneMembers}"
+        };
+        if (state.Catalog is { } check)
+        {
+            var status = !check.EpochMatches ? "索引代次不同，需重新同步" :
+                check.RemoteMedia != c.MediaRevision || check.RemoteMetadata != c.MetadataRevision ? "版本有差异" : "版本相同";
+            lines.Add($"核对于 {When(check.Utc)}　{status}　本地媒体/元数据 {c.MediaRevision}/{c.MetadataRevision}　云端 {check.RemoteMedia}/{check.RemoteMetadata}");
+            if (check.EpochMatches && check.MissingAlbumLinks + check.MissingTagLinks > 0)
+                lines.Add($"云端缺少关联目标（相册 {check.MissingAlbumLinks} 条，标签 {check.MissingTagLinks} 条）。保留本地修改，请核对原相册和标签。");
+        }
+        if (state.LastFailure is { } failure)
+        {
+            var reason = failure.Issue switch
+            {
+                MirrorIssue.MissingCatalog => "有待上传的关联在云端找不到相册或标签",
+                MirrorIssue.PendingEdits => "仍有修改未确认，请核对云端索引",
+                MirrorIssue.SnapshotExpired or MirrorIssue.SnapshotRequired => "读取快照失效",
+                MirrorIssue.Dns => "域名解析失败",
+                MirrorIssue.Tls => "安全连接失败",
+                MirrorIssue.Connection or MirrorIssue.Timeout => "连接中断或超时",
+                MirrorIssue.Conflict => "服务端冲突",
+                MirrorIssue.Unauthorized => "授权失效或权限不足",
+                MirrorIssue.DatabaseBusy => "数据库忙",
+                MirrorIssue.Database => "数据库异常",
+                _ => "同步未完成"
+            };
+            lines.Add($"上次异常 {When(failure.Utc)}　{reason}（{failure.Stage}/{failure.Issue}）" +
+                (failure.HttpStatus > 0 ? $" HTTP {failure.HttpStatus}" : "") +
+                (failure.SqliteCode > 0 ? $" SQLite {failure.SqliteCode}" : ""));
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private async Task RefreshMirrorAsync()
+    {
+        try
+        {
+            var state = await Task.Run(AppServices.ReadMirrorDiagnostic);
+            MirrorText.Text = state is null ? "" : DescribeMirror(state);
+        }
+        catch (Exception error) { MirrorText.Text = $"本地同步状态读取失败（{error.GetType().Name}）"; }
+    }
+
+    private async void Catalog_Click(object sender, RoutedEventArgs e) => await RunMirrorActionAsync(false);
+    private async void Retry_Click(object sender, RoutedEventArgs e) => await RunMirrorActionAsync(true);
+
+    private async Task RunMirrorActionAsync(bool retry)
+    {
+        SetBusy(true);
+        StatusText.Text = retry ? "正在重试同步…" : "正在只读核对云端索引…";
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(retry ? 10 : 2));
+            if (retry) await AppServices.SyncRemoteMirrorAsync(deadline.Token, requireMetadataSync: true);
+            await AppServices.CheckMirrorCatalogAsync(deadline.Token);
+            StatusText.Text = "已核对索引版本和关联目标，请查看待处理数量。";
+        }
+        catch (Exception error)
+        {
+            var issue = MirrorFailure.From(error, MirrorStage.CatalogCheck, Guid.Empty, 0).Issue;
+            StatusText.Text = $"操作未完成（{issue}），请检查连接和照片空间授权。";
+        }
+        finally { await RefreshMirrorAsync(); SetBusy(false); }
+    }
+
     private async void Upload_Click(object sender, RoutedEventArgs e)
     {
         SetBusy(true);
@@ -49,7 +124,7 @@ public partial class DiagnosticCenterWindow : Window
         {
             using var client = AppServices.OpenDiagnosticClient();
             if (client is null) { StatusText.Text = "上报需登录照片空间。离线时可生成脱敏诊断包。"; return; }
-            if (MessageBox.Show(this, $"向 {client.BaseAddress!.Authority} 上报版本、索引计数、完整性、缺失组件数量和最近最多 100 次缩略图失败的请求编号、媒体编号、状态码与耗时？不发送原始日志或照片。",
+            if (MessageBox.Show(this, $"向 {client.BaseAddress!.Authority} 上报版本、索引计数、完整性、同步时间和版本、待处理数量、最近一次失败的阶段和错误码、索引核对结果、缺失组件数量和最近最多 100 次缩略图失败的请求编号、媒体编号、状态码与耗时？不发送原始日志或照片。",
                 "确认上报诊断信息", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             StatusText.Text = "正在生成诊断信息…";
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -64,7 +139,7 @@ public partial class DiagnosticCenterWindow : Window
         finally { SetBusy(false); }
     }
 
-    private void SetBusy(bool busy) { UploadButton.IsEnabled = CheckButton.IsEnabled = !busy; Progress.IsIndeterminate = busy; }
+    private void SetBusy(bool busy) { CatalogButton.IsEnabled = RetryButton.IsEnabled = UploadButton.IsEnabled = CheckButton.IsEnabled = !busy; Progress.IsIndeterminate = busy; }
     private string? Save(string filter, string name) { var dialog = new SaveFileDialog { Filter = filter, FileName = name, AddExtension = true }; return dialog.ShowDialog(this) == true ? dialog.FileName : null; }
     private static string FormatBytes(long bytes) { string[] units = ["B", "KB", "MB", "GB", "TB"]; var value = (double)bytes; var index = 0; while (value >= 1024 && index < units.Length - 1) { value /= 1024; index++; } return $"{value:F1} {units[index]}"; }
     private sealed record ComponentRow(string Name, bool Ready, string State, string SizeText, string License);
