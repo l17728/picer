@@ -15,6 +15,13 @@ public static partial class AppServices
     private static readonly object HistoryLock = new();
     private static string HistoryPath => Path.Combine(RemoteDataRoot, "mirror-health.json");
 
+    internal static bool HasAccountMirrorBaseline()
+    {
+        if (SyncClient?.UsesAccountSpace != true) return false;
+        using var db = Db.OpenReadOnlyConnection();
+        return db.GetMirrorCheckpoint() is not null;
+    }
+
     private static MirrorHistory ReadHistory()
     {
         lock (HistoryLock)
@@ -67,24 +74,66 @@ public static partial class AppServices
         if (page.ResetRequired || string.IsNullOrEmpty(page.Snapshot)) throw new InvalidDataException("snapshot_unavailable");
         var tags = await gateway.ListTagsAsync(token).ConfigureAwait(false);
         var albums = await gateway.ListAlbumsAsync(token).ConfigureAwait(false);
+        var missing = new HashSet<string>();
         var result = MirrorCounts.Compare(Db, page.Epoch, page.Through, page.MetadataRevision,
-            albums.Select(a => a.Id).ToHashSet(), tags.Select(t => t.Id).ToHashSet());
+            albums.Select(a => a.Id).ToHashSet(), tags.Select(t => t.Id).ToHashSet(), missing);
+        SyncClient?.DeferMissingLinks(missing);
         UpdateHistory(h => h with { Catalog = result });
         AppLogger.Info($"Mirror catalog check; sameEpoch={result.EpochMatches}; missingAlbumLinks={result.MissingAlbumLinks}; missingTagLinks={result.MissingTagLinks}");
         return result;
     }
 
-    private sealed class MirrorAttempt
+    internal sealed record MirrorProgress(MirrorStage Stage, long Start, long Since)
+    {
+        public string Describe(long now)
+        {
+            var seconds = Math.Max(0, now - Since) / 1000;
+            var name = Stage switch
+            {
+                MirrorStage.FaceQueue => "人脸队列", MirrorStage.Descriptions => "描述",
+                MirrorStage.MetadataEdits => "元数据修改", MirrorStage.FaceReviews => "人脸复核",
+                MirrorStage.Sources => "来源", MirrorStage.Preferences => "偏好设置",
+                MirrorStage.Changes => "索引变更", MirrorStage.Tags => "标签", MirrorStage.Albums => "相册",
+                MirrorStage.People => "人物", MirrorStage.Metadata => "元数据", MirrorStage.FaceVectors => "人脸特征",
+                MirrorStage.Relationships => "关联关系", MirrorStage.Faces => "人脸数据", MirrorStage.Training => "训练数据",
+                MirrorStage.VideoMetadata => "视频信息", MirrorStage.Links => "应用关联", MirrorStage.Checkpoint => "保存进度",
+                MirrorStage.PendingCheck => "核对待处理项", MirrorStage.CatalogCheck => "核对云端目录", _ => "准备"
+            };
+            return $"正在同步 · {name}　当前阶段 {seconds} 秒　总耗时 {(now - Start) / 1000} 秒" +
+                (seconds >= 120 ? "　此阶段耗时较长，仍在等待完成" : "");
+        }
+    }
+
+    internal static volatile MirrorProgress? CurrentMirrorProgress;
+    private sealed class MirrorAttempt : IDisposable
     {
         private readonly Stopwatch _watch = Stopwatch.StartNew();
         private readonly Guid _trace = Guid.NewGuid();
+        private readonly long _start = Environment.TickCount64;
+        private readonly System.Threading.Timer _watchdog;
         private MirrorStage _stage;
+
+        public MirrorAttempt()
+        {
+            _watchdog = new System.Threading.Timer(_ =>
+            {
+                if (CurrentMirrorProgress is { } p && p.Start == _start && Environment.TickCount64 - p.Since >= 120000)
+                    AppLogger.Warn($"MirrorSync trace={_trace:N}; slowStage={p.Stage}; stageMs={Environment.TickCount64 - p.Since}");
+            }, null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
+        }
+
+        public void Dispose()
+        {
+            _watchdog.Dispose();
+            CurrentMirrorProgress = null;
+        }
         private MirrorFailure? _failure;
 
         public bool CanRestartRead => _stage is >= MirrorStage.Changes and <= MirrorStage.FaceVectors;
         public void Step(MirrorStage stage)
         {
             _stage = stage;
+            CurrentMirrorProgress = new(stage, _start, Environment.TickCount64);
             AppLogger.Info($"MirrorSync trace={_trace:N}; stage={stage}; elapsedMs={_watch.ElapsedMilliseconds}");
         }
 
@@ -116,6 +165,7 @@ public static partial class AppServices
                         {
                             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                             deadline.CancelAfter(TimeSpan.FromSeconds(45));
+                            Step(MirrorStage.CatalogCheck);
                             try { catalog = await ReadCatalogCheckAsync(deadline.Token).ConfigureAwait(false); }
                             catch (Exception ex) when (!token.IsCancellationRequested)
                             {
@@ -123,6 +173,7 @@ public static partial class AppServices
                                 AppLogger.Warn($"Mirror catalog unavailable; issue={MirrorFailure.From(ex, MirrorStage.CatalogCheck, _trace, 0).Issue}");
                             }
                         }
+                        Step(MirrorStage.PendingCheck);
                         var blocked = catalog is { EpochMatches: true } && catalog.MissingAlbumLinks + catalog.MissingTagLinks > 0;
                         AppLogger.Info($"MirrorSync trace={_trace:N}; pending={counts.Pending}; albumLinks={counts.AlbumLinks}; tagLinks={counts.TagLinks}; descriptions={counts.Descriptions}; faceReviews={counts.FaceReviews}; conflicts={counts.Conflicts}");
                         Fail(new InvalidOperationException(blocked ? "mirror_catalog_missing" : "manual_edits_still_pending"));

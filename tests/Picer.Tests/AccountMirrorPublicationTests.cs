@@ -89,6 +89,23 @@ public sealed class AccountMirrorPublicationTests : IDisposable
         });
         await client.PushIncrementalAsync(_db, Path.Combine(_root, "legacy.json"));
         Assert.True(reviewSent);
+        // A new client can prove unchanged face decisions from durable winners.
+        using var restarted = Create(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(acknowledged) });
+        });
+        await restarted.PushMetadataAsync(_db);
+        new Picer.Core.People.PeopleService(_db).MoveFaceToUnassigned(1);
+        await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            using var changed = Create(request =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            });
+            await changed.PushFaceReviewDecisionsAsync(_db);
+        });
     }
 
     [Fact]

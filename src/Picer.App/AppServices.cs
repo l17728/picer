@@ -417,14 +417,23 @@ public static partial class AppServices
     {
         for (var retry = 0; ; retry++)
         {
-            var attempt = new MirrorAttempt();
+            using var attempt = new MirrorAttempt();
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TimeSpan.FromMinutes(30));
             try
             {
-                await RunMirrorPassAsync(attempt, cancellationToken, requireMetadataSync, publishPendingEdits && retry == 0).ConfigureAwait(false);
+                await RunMirrorPassAsync(attempt, budget.Token, requireMetadataSync, publishPendingEdits && retry == 0).ConfigureAwait(false);
                 await attempt.FinishAsync(Volatile.Read(ref _remoteMediaBootstrapped), cancellationToken).ConfigureAwait(false);
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException ex) when (budget.IsCancellationRequested)
+            {
+                var timeout = new TimeoutException("mirror_pass_timeout", ex);
+                attempt.Fail(timeout);
+                await attempt.FinishAsync(false, cancellationToken).ConfigureAwait(false);
+                throw timeout;
+            }
             catch (Exception ex)
             {
                 attempt.Fail(ex);

@@ -85,6 +85,9 @@ public sealed partial class PicerDatabase
     public IReadOnlyList<MetadataEdit> GetMetadataEdits(SqliteTransaction? transaction = null)
         => EffectiveMetadataEdits(ReadMetadataEdits(transaction), transaction);
 
+    internal HashSet<MetadataEdit> GetVersionedFaceStates() =>
+        ReadMetadataEdits(null, facesOnly: true).Where(edit => edit.ServerVersion > 0).ToHashSet();
+
     public IReadOnlyList<MetadataEdit> GetPendingMetadataEdits(SqliteTransaction? transaction=null)
         => EffectiveMetadataEdits(ReadMetadataEdits(transaction,pendingOnly:true),transaction)
             .Where(edit=>!(IsVideoMetadataEdit(edit) || IsPhotoClassificationEdit(edit)) || FindMetadataEdit(edit,transaction)?.OperationId==edit.OperationId).ToArray();

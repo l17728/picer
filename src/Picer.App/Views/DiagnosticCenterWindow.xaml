@@ -10,6 +10,7 @@
           <Button x:Name="CatalogButton" Content="核对云端索引" Click="Catalog_Click" Padding="10,4" ToolTip="只读比较索引版本和待同步的相册、标签关联"/>
           <Button x:Name="RetryButton" Content="重试同步" Click="Retry_Click" Padding="10,4" Margin="8,0" ToolTip="重新拉取索引，并尝试提交已保存的修改"/>
         </WrapPanel>
+        <TextBlock x:Name="LiveMirrorText" TextWrapping="Wrap" Foreground="#165C92" Margin="0,5,0,0"/>
         <TextBlock x:Name="MirrorText" TextWrapping="Wrap" Margin="0,6,0,0"/>
       </StackPanel>
     </Border>

@@ -8,7 +8,23 @@ namespace Picer.App.Views;
 public partial class DiagnosticCenterWindow : Window
 {
     private readonly DiagnosticService _service;
-    public DiagnosticCenterWindow(DiagnosticService service) { InitializeComponent(); _service = service; StatusText.Text = "正在后台统计缓存…"; Loaded += async (_, _) => { MirrorPanel.Visibility = AppServices.ServiceMode ? Visibility.Visible : Visibility.Collapsed; await RefreshMirrorAsync(); await RefreshCachesAsync(); await CheckRelayAsync(); }; }
+    public DiagnosticCenterWindow(DiagnosticService service)
+    {
+        InitializeComponent();
+        _service = service;
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        bool active = false;
+        timer.Tick += async (_, _) =>
+        {
+            var progress = AppServices.CurrentMirrorProgress;
+            LiveMirrorText.Text = progress?.Describe(Environment.TickCount64) ?? "当前没有正在运行的索引同步";
+            var finished = active && progress is null;
+            active = progress is not null;
+            if (finished) await RefreshMirrorAsync();
+        };
+        if (AppServices.ServiceMode) timer.Start();
+        Closed += (_, _) => timer.Stop();
+        StatusText.Text = "正在后台统计缓存…"; Loaded += async (_, _) => { MirrorPanel.Visibility = AppServices.ServiceMode ? Visibility.Visible : Visibility.Collapsed; await RefreshMirrorAsync(); await RefreshCachesAsync(); await CheckRelayAsync(); }; }
     private async void Check_Click(object sender, RoutedEventArgs e)
     {
         SetBusy(true); try { var report = await _service.BuildReportAsync(new Progress<string>(x => StatusText.Text = x)); if (report.Mirror is { } mirror) MirrorText.Text = DescribeMirror(mirror); Components.ItemsSource = report.Components.Select(x => new ComponentRow(x.Name, x.Ready, x.State, FormatBytes(x.Bytes), x.License)).ToArray(); StatusText.Text = $"检查完成：数据库 v{report.DatabaseVersion}，完整性 {report.DatabaseIntegrity}；组件 {report.Components.Count(x => x.Ready)}/{report.Components.Count} 就绪。"; } catch (Exception ex) { StatusText.Text = $"健康检查失败：{ex.Message}"; } finally { SetBusy(false); }
@@ -104,10 +120,14 @@ public partial class DiagnosticCenterWindow : Window
         StatusText.Text = retry ? "正在重试同步…" : "正在只读核对云端索引…";
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(retry ? 10 : 2));
-            if (retry) await AppServices.SyncRemoteMirrorAsync(deadline.Token, requireMetadataSync: true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(retry ? 31 : 2));
             await AppServices.CheckMirrorCatalogAsync(deadline.Token);
+            if (retry) await AppServices.SyncRemoteMirrorAsync(deadline.Token, requireMetadataSync: true);
             StatusText.Text = "已核对索引版本和关联目标，请查看待处理数量。";
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "等待同步或核对超时，已保留本地修改，请查看同步阶段后再试。";
         }
         catch (Exception error)
         {

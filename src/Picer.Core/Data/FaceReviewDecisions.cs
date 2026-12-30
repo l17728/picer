@@ -43,9 +43,25 @@ public sealed partial class PicerDatabase
         while (reader.Read()) result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
         reader.Close();
         var effective=result.ToDictionary(item=>item.FaceId);
-        foreach(var edit in ReadMetadataEdits(transaction,facesOnly:true))
-            if((requested is null || requested.Contains(edit.EntityId)) && GetFaceManualEdit(edit.EntityId,transaction) is not null)
-                effective[edit.EntityId]=new(edit.EntityId,ParseFaceManualState(edit.Value).State=="ignored"?"ignored":"active",edit.UpdatedUtc);
+        // Match GetFaceManualEdit's model/person checks in one read, including for a small ACK batch.
+        using var manual = Command("""
+            SELECT e.entity_id,e.value,e.updated_utc
+            FROM metadata_edits e JOIN detected_faces f ON f.id=e.entity_id
+            WHERE e.kind='face-state' AND e.field='state'
+              AND ($ids IS NULL OR e.entity_id IN (SELECT value FROM json_each($ids)))
+              AND f.model_version=json_extract(e.value,'$.ModelVersion')
+              AND (json_extract(e.value,'$.PersonId') IS NULL OR
+                   EXISTS(SELECT 1 FROM people p WHERE p.id=json_extract(e.value,'$.PersonId')))
+            """);
+        manual.Transaction = transaction;
+        manual.Parameters.AddWithValue("$ids", requested is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(requested));
+        using var rows = manual.ExecuteReader();
+        while (rows.Read())
+        {
+            var id = rows.GetInt64(0);
+            var state = ParseFaceManualState(rows.GetString(1));
+            effective[id] = new(id, state.State == "ignored" ? "ignored" : "active", rows.GetString(2));
+        }
         return effective.Values.OrderBy(item=>item.FaceId).ToArray();
     }
 

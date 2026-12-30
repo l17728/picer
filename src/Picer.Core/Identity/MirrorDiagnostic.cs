@@ -93,23 +93,23 @@ public sealed record MirrorCounts(long? MediaRevision, long? MetadataRevision, i
     }
 
     public static MirrorCatalogCheck Compare(PicerDatabase database, string epoch, long media, long metadata,
-        HashSet<long> albums, HashSet<long> tags)
+        HashSet<long> albums, HashSet<long> tags, HashSet<string>? missing = null)
     {
         using var db = database.OpenReadOnlyConnection();
         var same = db.GetMirrorCheckpoint()?.Epoch == epoch;
         using var query = db.Command("""
-            SELECT kind,entity_id,CAST(field AS INTEGER) FROM metadata_edits
+            SELECT kind,entity_id,CAST(field AS INTEGER),operation_id FROM metadata_edits
             WHERE server_version=0 AND kind IN ('album-link','tag-link')
             """);
         using var row = query.ExecuteReader();
         int missingAlbums = 0, missingTags = 0;
         while (row.Read())
         {
-            if (row.GetString(0) == "album-link")
-            {
-                if (!albums.Contains(row.GetInt64(1))) missingAlbums++;
-            }
-            else if (!tags.Contains(row.GetInt64(2))) missingTags++;
+            var album = row.GetString(0) == "album-link";
+            if (album ? albums.Contains(row.GetInt64(1)) : tags.Contains(row.GetInt64(2))) continue;
+            if (album) missingAlbums++;
+            else missingTags++;
+            if (same) missing?.Add(row.GetString(3));
         }
         return new(DateTime.UtcNow, media, metadata, same, missingAlbums, missingTags);
     }

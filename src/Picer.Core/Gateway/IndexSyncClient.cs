@@ -18,6 +18,16 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private string? _lastReviewFingerprint;
+    private sealed record ConfirmedReviews(string Epoch, HashSet<GatewayFaceReviewDecision> Decisions);
+    private volatile ConfirmedReviews? _confirmedReviews;
+    private volatile HashSet<string> _missingLinks = new();
+    private long _missingUntil;
+
+    public void DeferMissingLinks(IEnumerable<string> operations)
+    {
+        _missingLinks = operations.ToHashSet(StringComparer.Ordinal);
+        Interlocked.Exchange(ref _missingUntil, Environment.TickCount64 + 30 * 60 * 1000);
+    }
     private readonly SemaphoreSlim _reviewSyncGate = new(1, 1);
     private readonly SemaphoreSlim _metadataSyncGate = new(1, 1);
     private readonly SemaphoreSlim _descriptionSyncGate = new(1, 1);
@@ -124,7 +134,11 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
             using var reviewDatabase = database.OpenIndependentConnection();
             if (!canWrite || accountMode && reviewDatabase.GetMirrorCheckpoint() is null) return;
             var decisions = reviewDatabase.GetFaceReviewDecisions();
-            var fingerprint = Fingerprint(decisions);
+            var epoch = accountMode ? reviewDatabase.GetMirrorCheckpoint()?.Epoch : null;
+            var confirmed = _confirmedReviews;
+            if (epoch is not null && confirmed?.Epoch == epoch)
+                decisions = decisions.Where(d => !confirmed.Decisions.Contains(d)).ToArray();
+            var fingerprint = Fingerprint(new { epoch, decisions });
             if (fingerprint == _lastReviewFingerprint) return;
             var complete = true;
             foreach (var batch in decisions.Chunk(500))
@@ -133,7 +147,8 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
                 response.EnsureSuccessStatusCode();
                 var accepted = await response.Content.ReadFromJsonAsync<GatewayFaceReviewDecision[]>(Json, cancellationToken)
                     ?? throw new InvalidOperationException("face_review_ack_missing");
-                foreach (var mergeBatch in accepted.Chunk(MergeBatchSize))
+                var sent = batch.ToHashSet();
+                foreach (var mergeBatch in accepted.Where(item => !sent.Contains(item)).Chunk(MergeBatchSize))
                     await WriteDatabaseAsync(() => reviewDatabase.MergeFaceReviewDecisions(mergeBatch),
                         cancellationToken).ConfigureAwait(false);
                 if (!batch.Select(item => item.FaceId).ToHashSet().SetEquals(accepted.Select(item => item.FaceId))) complete = false;
@@ -221,11 +236,15 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
         await _metadataSyncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            _confirmedReviews = null;
             var acknowledged = new HashSet<string>(StringComparer.Ordinal);
             using var independent = database.OpenIndependentConnection();
             if (accountMode && independent.GetMirrorCheckpoint() is null) return;
             var edits = accountMode ? independent.GetPendingMetadataEdits() : independent.GetMetadataEdits();
-            foreach (var batch in edits.Where(edit => canWrite && (edit.Kind is not ("video-tag-link" or "video-concept")
+            var deferred = _missingLinks;
+            var defer = accountMode && Environment.TickCount64 < Interlocked.Read(ref _missingUntil);
+            foreach (var batch in edits.Where(edit => canWrite &&
+                !(defer && edit.Kind is ("album-link" or "tag-link") && deferred.Contains(edit.OperationId)) && (edit.Kind is not ("video-tag-link" or "video-concept")
                 || edit.VideoContentIdentity is { Length: 71 } identity && identity.StartsWith("sha256:", StringComparison.Ordinal)
                     && identity[7..].All(Uri.IsHexDigit))).Chunk(500))
             {
@@ -242,7 +261,28 @@ public sealed partial class IndexSyncClient(HttpClient client, bool accountMode 
                 response.EnsureSuccessStatusCode();
                 return await response.Content.ReadFromJsonAsync<MetadataEdit[]>(Json, token).ConfigureAwait(false);
             }, cancellationToken).ConfigureAwait(false);
-            await MergeMetadataAsync(independent, remote ?? [], cancellationToken).ConfigureAwait(false);
+            var incoming = remote ?? [];
+            if (accountMode && independent.GetMirrorCheckpoint() is { } checkpoint)
+            {
+                // Only durable, identical winners qualify. Keep concurrent local edits and
+                // every submitted operation on the ordinary causal merge path.
+                var known = independent.GetVersionedFaceStates();
+                var confirmed = new HashSet<GatewayFaceReviewDecision>();
+                var changed = new List<MetadataEdit>();
+                foreach (var item in incoming)
+                {
+                    if (known.Contains(item) && !acknowledged.Contains(item.OperationId))
+                    {
+                        var state = PicerDatabase.ParseFaceManualState(item.Value);
+                        confirmed.Add(new(item.EntityId, state.State == "ignored" ? "ignored" : "active", item.UpdatedUtc));
+                    }
+                    else changed.Add(item);
+                }
+                await MergeMetadataAsync(independent, changed, cancellationToken).ConfigureAwait(false);
+                _confirmedReviews = new(checkpoint.Epoch, confirmed);
+                Picer.Core.Logging.AppLogger.Info($"Mirror metadata received={incoming.Length}; unchangedFaces={confirmed.Count}; merge={changed.Count}");
+            }
+            else await MergeMetadataAsync(independent, incoming, cancellationToken).ConfigureAwait(false);
             foreach (var winner in remote ?? []) acknowledged.Add(winner.OperationId);
             Volatile.Write(ref _acknowledgedMetadataOperations, acknowledged);
         }

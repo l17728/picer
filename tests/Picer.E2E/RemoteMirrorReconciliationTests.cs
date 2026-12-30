@@ -9,6 +9,16 @@ namespace Picer.E2E;
 public sealed class RemoteMirrorReconciliationTests
 {
     [Fact]
+    public void ProgressShowsStageAndWarnsOnlyAfterTwoMinutesInSameStage()
+    {
+        var progress = new AppServices.MirrorProgress(Picer.Core.Identity.MirrorStage.FaceReviews, 0, 90000);
+        Assert.Contains("人脸复核", progress.Describe(209999));
+        Assert.DoesNotContain("耗时较长", progress.Describe(209999));
+        Assert.Contains("耗时较长", progress.Describe(210000));
+        Assert.Contains("总耗时 210 秒", progress.Describe(210000));
+    }
+
+    [Fact]
     public void OnlyKnownMissingTargetsCanDelayAnIdleRetry()
     {
         var now = DateTime.UtcNow;

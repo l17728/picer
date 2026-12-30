@@ -299,7 +299,14 @@ public partial class App : Application
         {
             notificationBaseline=await AppServices.CaptureSpaceNotificationBaselineAsync(cancellationToken).ConfigureAwait(false);
             if (AppServices.ServiceMode)
-                await SyncRemoteMirrorInBackgroundAsync(cancellationToken).ConfigureAwait(false);
+            {
+                var published = await SyncRemoteMirrorInBackgroundAsync(cancellationToken).ConfigureAwait(false);
+                if (published)
+                {
+                    LogInfo("索引冷启动同步 pass 完成");
+                    return;
+                }
+            }
             if (await SyncReplicationInBackgroundAsync(cancellationToken).ConfigureAwait(false))
                 LogInfo("索引冷启动同步 pass 完成");
         }
@@ -309,7 +316,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            LogCrash("索引冷启动同步失败；checkpoint 已保留", exception);
+            LogSyncFailure("ColdStart", exception);
         }
         finally
         {
@@ -339,7 +346,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            LogCrash(AppServices.ServiceMode ? "照片空间修改同步失败" : "本地索引增量发布失败", exception);
+            LogSyncFailure(AppServices.ServiceMode ? "SpaceEdits" : "LocalPublication", exception);
             return false;
         }
         // Only the service-mode mirror represents the aggregate photo space.
@@ -348,18 +355,19 @@ public partial class App : Application
         // device's private source records.
     }
 
-    private async Task SyncRemoteMirrorInBackgroundAsync(CancellationToken cancellationToken = default)
+    private async Task<bool> SyncRemoteMirrorInBackgroundAsync(CancellationToken cancellationToken = default)
     {
         if (AppServices.IsDescriptionRunning)
         {
             LogInfo("Remote mirror sync deferred while directory description is running");
-            return;
+            return false;
         }
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // A cold pass includes network download and several bounded database
             // phases. Do not spend the whole pass budget on the large metadata body.
+            var hadBaseline = AppServices.HasAccountMirrorBaseline();
             timeout.CancelAfter(TimeSpan.FromMinutes(30));
             await AppServices.SyncRemoteMirrorAsync(timeout.Token, requireMetadataSync: true);
             if (_mainViewModel is not null)
@@ -373,6 +381,7 @@ public partial class App : Application
             }
             StartLegacyRemoteKeyframeMigrationAfterInitialLoad();
             LogInfo("远程索引镜像同步完成");
+            return hadBaseline;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -385,9 +394,10 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            LogCrash("远程索引镜像同步失败", exception);
+            LogSyncFailure("RemoteMirror", exception);
             AppServices.QueueRemoteMirrorReconciliation("cold start mirror failure");
         }
+        return false;
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -399,6 +409,12 @@ public partial class App : Application
         _mainViewModel?.Dispose();
         AppServices.Shutdown();
         base.OnExit(e);
+    }
+
+    private static void LogSyncFailure(string operation, Exception error)
+    {
+        var issue = Picer.Core.Identity.MirrorFailure.From(error, Picer.Core.Identity.MirrorStage.Idle, Guid.Empty, 0).Issue;
+        Picer.Core.Logging.AppLogger.Warn($"Background sync operation={operation}; issue={issue}; type={error.GetType().Name}");
     }
 
     private static void LogCrash(string source, Exception? ex)

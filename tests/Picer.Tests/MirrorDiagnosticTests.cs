@@ -47,7 +47,12 @@ public class MirrorDiagnosticTests
             }
             var before = MirrorCounts.Read(db);
             Assert.Equal(2, before.Pending);
-            var check = MirrorCounts.Compare(db, "epoch", 7, 9, [], [5]);
+            var missing = new HashSet<string>();
+            var check = MirrorCounts.Compare(db, "epoch", 7, 9, [], [5], missing);
+            Assert.Equal(db.GetPendingMetadataEdits().Single(e => e.Kind == "album-link").OperationId, Assert.Single(missing));
+            var stale = new HashSet<string>();
+            MirrorCounts.Compare(db, "different", 7, 9, [], [], stale);
+            Assert.Empty(stale);
             Assert.True(check.EpochMatches);
             Assert.Equal(1, check.MissingAlbumLinks);
             Assert.Equal(0, check.MissingTagLinks);
