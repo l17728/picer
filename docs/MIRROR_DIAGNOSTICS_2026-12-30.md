@@ -15,3 +15,12 @@
 ## 构建与验证
 
 核心专项通过 14 项，GUI 项目的同步专项通过 8 项，未跑全量回归。Windows x64 Release 路径 G:\picer\artifacts\mirror-20261230\gui\Picer.App.exe。SHA-256 分别为 Picer.App.exe 264C70A6800D8F2F7894A55375F10A741C865B58A21C5CACEFEF1FC85857C906，Picer.App.dll 5C61896B2D4819A6D990832D3F36A661590AE1A49174347FFECA1013B8DC5B42，Picer.Core.dll E6E7157A0163C839FB3E2ED77D7A316DB4B581B50B41D05450745B791DB3D180。
+
+## 正式发布与复核
+
+实现提交 d034929。开发机已沿用本机运行组件并更新开始菜单，正式 GUI 进程 19252 响应正常，MediaAgent 仅有 4064。公开包不含离线模型及 runtime 目录。
+
+- Linux x64 正式程序 G:\picer\artifacts\mirror-20261230\server\20261230T012642084Z\publish\Picer.IndexService，SHA-256 为 00aece9aeb9c9ece8f50b7654171e1fa9bebacbeac44df0301ef2f0fefd7cd1f。首次快照预检失败时磁盘可用 8.5 GiB。压缩 12 月 29 日备份并逐项比对、校验后释放展开副本，重新校验脚本和安装包，原部署流程完成 5 个数据库的快照及健康与版本核验。部署编号 20261230T012642084Z。
+- 生产环境用合成报告验证上报、回执、按编号下载与字段解析，待处理总数 2，相册和标签缺失目标各 1，异常分类 Other，阶段 PendingCheck。未上报开发机真实日志。
+- Windows GUI 压缩包 G:\picer\artifacts\mirror-20261230\Picer-GUI-win-x64-sync-20261230.zip，[公开下载](https://catown.cloud/picer/Picer-GUI-win-x64-sync-20261230.zip) 返回 HTTP 200，完整下载 154127550 字节，SHA-256 与本地一致，为 745c480c13ea06a8754d6f0feaad86f24ea3c0eb15c13e344c536d08b5534c10。
+- 本机首次记录的 MetadataEdits 阶段约 321 秒。服务升级期间多次重试记录为 TLS 异常。新电脑尚未实测，需其本机核对并手动上报才能判断实际失败阶段。
