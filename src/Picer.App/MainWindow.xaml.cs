@@ -133,6 +133,8 @@ public partial class MainWindow : Window
         if (sender is ListBox list) SchedulePeopleViewport(list);
     }
 
+    private readonly Services.ThumbnailViewportTiming<ViewModels.UnassignedFaceViewModel> _peopleFrames = new("people", item => item.HasThumbnail);
+
     private void SchedulePeopleViewport(ListBox list)
     {
         var panel = FindVisualChild<Controls.VirtualizingWrapPanel>(list);
@@ -141,6 +143,8 @@ public partial class MainWindow : Window
             ? Enumerable.Range(range.First, Math.Max(0, range.Last - range.First + 1))
             : Enumerable.Empty<int>();
         _mainVm.People.ScheduleDisplayedFaceThumbnails(visible, panel?.GetViewportItemRange(3).Last);
+        var faces = _mainVm.People.DisplayedFaces;
+        _peopleFrames.Observe(list, visible.Where(i => i < faces.Count).Select(i => faces[i]));
     }
 
     private async void CandidateThumbnail_Loaded(object sender, RoutedEventArgs e)

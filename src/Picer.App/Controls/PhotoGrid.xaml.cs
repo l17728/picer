@@ -37,6 +37,7 @@ public partial class PhotoGrid : UserControl
     private HashSet<object> _selectionBeforeDrag = [];
     private Task? _prefetchWorker;
     private readonly Services.ThumbnailLookahead _lookahead = new();
+    private readonly Services.ThumbnailViewportTiming<ImageItemViewModel> _frames = new("grid", item => item.HasThumbnail);
     private readonly HashSet<ImageItemViewModel> _prefetchItems = [];
     private HashSet<ImageItemViewModel> _visibleItems = [];
     private readonly HashSet<ImageItemViewModel> _deferredItems = [];
@@ -111,6 +112,7 @@ public partial class PhotoGrid : UserControl
             item.PauseThumbnailLoad();
         }
         _visibleItems = visibleNow;
+        _frames.Observe(this, visibleNow);
         foreach (var item in visibleNow) item.EnsureThumbnailLoad();
         foreach (var item in _prefetchItems.ToArray())
         {

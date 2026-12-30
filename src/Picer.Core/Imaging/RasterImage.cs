@@ -73,11 +73,25 @@ public sealed class RasterImage : IDisposable
         return Load(stream);
     }
 
-    public static RasterImage Load(Stream stream)
+    public static RasterImage Load(Stream stream) => LoadCore(stream, 0);
+
+    // Hint the JPEG decoder only for display derivatives. Indexing and vision need full pixels.
+    public static RasterImage LoadPreview(Stream stream, int edge)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(edge);
+        return LoadCore(stream, edge);
+    }
+
+    private static RasterImage LoadCore(Stream stream, int edge)
     {
         try
         {
-            var image = ReadRaster(stream, (input, settings) => new MagickImage(input, settings));
+            var image = ReadRaster(stream, (input, settings) =>
+            {
+                if (edge > 0 && settings.Format == MagickFormat.Jpeg)
+                    settings.SetDefine(MagickFormat.Jpeg, "size", $"{edge}x{edge}");
+                return new MagickImage(input, settings);
+            });
             try
             {
                 // Normalize channel access for grayscale and CMYK files.
@@ -163,6 +177,13 @@ public sealed class RasterImage : IDisposable
     }
 
     public RasterImage Clone() => new(_image.Clone());
+
+    public void FitPreview(int edge)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(edge);
+        if (Width > edge || Height > edge)
+            _image.Thumbnail(new MagickGeometry((uint)edge, (uint)edge));
+    }
 
     public RasterImage Resize(int width, int height)
     {

@@ -324,12 +324,19 @@ internal sealed partial class AgentConnectionRegistry
             var requestId = Guid.NewGuid().ToString("N");
             var completion = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _previewPending[requestId] = completion;
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 await SendAsync(new { type = "media.preview", requestId, path, size, face }, cancellationToken);
                 return await completion.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
             }
-            finally { _previewPending.TryRemove(requestId, out _); }
+            finally
+            {
+                _previewPending.TryRemove(requestId, out _);
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                if (elapsed.TotalSeconds >= 1 || !completion.Task.IsCompletedSuccessfully)
+                    Console.WriteLine($"PreviewRelay requestId={requestId} face={face is not null} completed={completion.Task.IsCompletedSuccessfully} elapsedMs={elapsed.TotalMilliseconds:F0}");
+            }
         }
 
         public void CompletePreview(JsonElement root)

@@ -74,6 +74,7 @@ internal static class ThumbnailBitmapLoader
         token.ThrowIfCancellationRequested();
         var memory = Decoded.GetOrCreateValue(cache);
         var cached = cache.TryGet(record);
+        if (!prefetch && cached is not null) cache.ObserveVisibleHit(cached);
         if (memory.Find(cached, cached is null ? 0 : File.GetLastWriteTimeUtc(cached).Ticks) is { } ready)
         {
             trace.Mark("memory_hit");

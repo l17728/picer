@@ -14,11 +14,19 @@ public sealed class RemoteThumbnailCache : IDisposable
 {
     private const string CacheVersion = "v1";
     private readonly string _root;
+    private readonly Thumbnails.ThumbnailDiskBudget _budget;
     private readonly MediaFileCipher? _cipher;
     private readonly object _sync = new();
     private readonly Dictionary<string, Flight> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ThumbnailWorkScheduler _downloads = new(3, 1);
     private long _downloadCount;
+    private readonly HashSet<string> _warm = new(StringComparer.OrdinalIgnoreCase);
+    private long _prefetched, _consumed, _expired, _canceled;
+
+    public void ObserveVisibleHit(string path)
+    {
+        lock (_sync) if (_warm.Remove(path)) _consumed++;
+    }
     public bool Busy => _downloads.Snapshot() is { Active: > 0 } or { Pending: > 0 } or { Limit: < 3 };
     private long _diskChecked;
     private bool _diskAvailable;
@@ -51,6 +59,7 @@ public sealed class RemoteThumbnailCache : IDisposable
     public RemoteThumbnailCache(string root, MediaFileCipher? cipher = null)
     {
         _root = Path.GetFullPath(root);
+        _budget = new(_root, false, 2L << 30);
         _cipher = cipher;
         Directory.CreateDirectory(_root);
         foreach (var partial in Directory.EnumerateFiles(_root, "*.part", SearchOption.TopDirectoryOnly))
@@ -175,7 +184,11 @@ public sealed class RemoteThumbnailCache : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var key = GetKey(record);
         var existing = TryGet(record);
-        if (existing is not null) return existing;
+        if (existing is not null)
+        {
+            if (!prefetch) ObserveVisibleHit(existing);
+            return existing;
+        }
         Flight flight;
         var start = false;
         lock (_sync)
@@ -233,6 +246,7 @@ public sealed class RemoteThumbnailCache : IDisposable
         }
         catch (OperationCanceledException) when (owner.Stop.IsCancellationRequested)
         {
+            Interlocked.Increment(ref _canceled);
             trace.Mark("canceled");
             owner.Ready.TrySetCanceled();
         }
@@ -257,7 +271,7 @@ public sealed class RemoteThumbnailCache : IDisposable
             if (Interlocked.Increment(ref _downloadCount) % 16 == 1)
             {
                 var queue = _downloads.Snapshot();
-                Picer.Core.Logging.AppLogger.Info($"Thumbnail queue active={queue.Active}; pending={queue.Pending}; limit={queue.Limit}");
+                Picer.Core.Logging.AppLogger.Info($"Thumbnail queue active={queue.Active}; pending={queue.Pending}; limit={queue.Limit}; prefetched={_prefetched}; consumed={_consumed}; untracked={_expired}; canceled={_canceled}");
             }
             lock (_sync) if (_inFlight.TryGetValue(key, out var current) && ReferenceEquals(current, owner)) _inFlight.Remove(key);
             owner.Stop.Dispose();
@@ -278,6 +292,7 @@ public sealed class RemoteThumbnailCache : IDisposable
         {
             byte[]? plaintext = null;
             byte[]? stored = null;
+            long length;
             try
             {
                 if (_cipher is null)
@@ -287,6 +302,7 @@ public sealed class RemoteThumbnailCache : IDisposable
                     await CopyBoundedAsync(source, target, cancellationToken).ConfigureAwait(false);
                     if (target.Length == 0) throw new IOException("Empty thumbnail response.");
                     trace.Mark("body_copied", target.Length);
+                    length = target.Length;
                 }
                 else
                 {
@@ -299,6 +315,7 @@ public sealed class RemoteThumbnailCache : IDisposable
                         stored = _cipher.Protect(plaintext, Path.GetFileName(destination));
                         await File.WriteAllBytesAsync(temporary, stored, cancellationToken).ConfigureAwait(false);
                         trace.Mark("body_encrypted", stored.Length);
+                        length = stored.Length;
                     }
                     finally
                     {
@@ -317,7 +334,13 @@ public sealed class RemoteThumbnailCache : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!_inFlight.TryGetValue(key, out var current) || !ReferenceEquals(current, owner)) throw new OperationCanceledException();
                 if (!File.Exists(destination)) File.Move(temporary, destination);
+                if (!owner.Visible)
+                {
+                    if (_warm.Count >= 1024) { _expired += _warm.Count; _warm.Clear(); }
+                    if (_warm.Add(destination)) _prefetched++;
+                }
             }
+            _budget.Published(length);
             trace.Mark("published");
             return destination;
         }

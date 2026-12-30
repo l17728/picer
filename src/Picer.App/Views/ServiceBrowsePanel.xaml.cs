@@ -131,6 +131,8 @@ public partial class ServiceBrowsePanel : UserControl
             ScheduleThumbnailPrefetch();
     }
 
+    private readonly Services.ThumbnailViewportTiming<ViewModels.ServicePhotoItem> _frames = new("service", item => item.HasThumbnail);
+
     private void ScheduleThumbnailPrefetch()
     {
         var panel = FindVisualChild<VirtualizingWrapPanel>(Photos);
@@ -139,6 +141,7 @@ public partial class ServiceBrowsePanel : UserControl
             ? Enumerable.Range(range.First, Math.Max(0, range.Last - range.First + 1))
             : Enumerable.Empty<int>();
         ViewModel.ScheduleThumbnailPrefetch(visible);
+        _frames.Observe(this, visible.Where(i => i >= 0 && i < ViewModel.Items.Count).Select(i => ViewModel.Items[i]));
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject

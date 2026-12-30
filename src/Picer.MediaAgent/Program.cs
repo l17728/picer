@@ -469,6 +469,8 @@ internal sealed partial class AgentApplication : IDisposable
             // Keep disk reads, decoding and encoding off the socket receive loop.
             var hit = true;
             var cropHit = false;
+            long queueMs = 0, decodeMs = 0, encodeMs = 0, cropMs = 0, writeMs = 0;
+            byte[]? freshCrop = null;
             var generation = _persistentPreviews.Generation;
             var bytes = await Task.Run(async () =>
             {
@@ -484,35 +486,61 @@ internal sealed partial class AgentApplication : IDisposable
                 {
                     if (_persistentPreviews.TryGet(fullPath, size) is { Length: > 0 } cached) return cached;
                     hit = false;
+                    var mark = started.ElapsedMilliseconds;
                     await _previewSlots.WaitAsync(token);
                     try
                     {
-                        using var input = File.OpenRead(fullPath);
-                        using var image = RasterImage.Load(input);
-                        if (image.Width > size || image.Height > size) image.ResizeToFit(size, size);
+                        queueMs += started.ElapsedMilliseconds - mark;
+                        mark = started.ElapsedMilliseconds;
+                        using var input = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+                        using var image = RasterImage.LoadPreview(input, size);
+                        decodeMs = started.ElapsedMilliseconds - mark;
+                        mark = started.ElapsedMilliseconds;
+                        image.FitPreview(size);
                         using var output = new MemoryStream();
                         image.StripMetadata();
                         image.SaveAsJpeg(output, 75);
                         var generated = output.ToArray();
+                        encodeMs = started.ElapsedMilliseconds - mark;
+                        mark = started.ElapsedMilliseconds;
                         _persistentPreviews.Put(fullPath, size, generated);
+                        writeMs = started.ElapsedMilliseconds - mark;
+                        if (face is not null)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            mark = started.ElapsedMilliseconds;
+                            using var crop = Picer.Core.Vision.FaceThumbnailCropper.CropInPlace(image, face);
+                            freshCrop = crop.ToArray();
+                            cropMs = started.ElapsedMilliseconds - mark;
+                        }
                         return generated;
                     }
                     finally { _previewSlots.Release(); }
                 }, cancellationToken);
                 if (face is null) return preview;
-                await _previewSlots.WaitAsync(cancellationToken);
-                try
+                var before = started.ElapsedMilliseconds;
+                if (freshCrop is null)
                 {
-                    using var source = new MemoryStream(preview, writable: false);
-                    using var crop = Picer.Core.Vision.FaceThumbnailCropper.Crop(source, face, cancellationToken);
-                    var result = crop?.ToArray() ?? throw new InvalidDataException("face_crop_failed");
-                    _persistentPreviews.PutFace(faceKey!, result, generation);
-                    return result;
+                    await _previewSlots.WaitAsync(cancellationToken);
+                    try
+                    {
+                        queueMs += started.ElapsedMilliseconds - before;
+                        before = started.ElapsedMilliseconds;
+                        using var source = new MemoryStream(preview, writable: false);
+                        using var crop = Picer.Core.Vision.FaceThumbnailCropper.Crop(source, face, cancellationToken);
+                        freshCrop = crop?.ToArray() ?? throw new InvalidDataException("face_crop_failed");
+                        cropMs = started.ElapsedMilliseconds - before;
+                    }
+                    finally { _previewSlots.Release(); }
                 }
-                finally { _previewSlots.Release(); }
+                before = started.ElapsedMilliseconds;
+                _persistentPreviews.PutFace(faceKey!, freshCrop, generation);
+                writeMs += started.ElapsedMilliseconds - before;
+                return freshCrop;
             }, cancellationToken);
+            var ready = started.ElapsedMilliseconds;
             await SendAsync(socket, new { type = "media.preview.response", requestId, contentType = "image/jpeg", contentBase64 = Convert.ToBase64String(bytes) }, cancellationToken);
-            Log($"media preview {(hit ? "cache hit" : "completed")}; requestId={requestId}; size={size}; face={face is not null}; cropHit={cropHit}; bytes={bytes.Length}; elapsedMs={started.ElapsedMilliseconds}");
+            Log($"media preview {(hit ? "cache hit" : "completed")}; requestId={requestId}; size={size}; face={face is not null}; cropHit={cropHit}; bytes={bytes.Length}; queueMs={queueMs}; readDecodeMs={decodeMs}; resizeEncodeMs={encodeMs}; cropMs={cropMs}; writeMs={writeMs}; sendMs={started.ElapsedMilliseconds - ready}; elapsedMs={started.ElapsedMilliseconds}");
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException
             || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)

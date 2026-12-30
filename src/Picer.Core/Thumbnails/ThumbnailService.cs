@@ -6,6 +6,7 @@ namespace Picer.Core.Thumbnails;
 public sealed class ThumbnailService : IDisposable
 {
     private readonly string _cacheDir;
+    private readonly ThumbnailDiskBudget _agentBudget;
     private readonly int _maxSize;
     private const int CacheVersion = 1;
     private readonly MediaFileCipher? _cipher;
@@ -14,6 +15,7 @@ public sealed class ThumbnailService : IDisposable
     public ThumbnailService(string cacheDir, int maxSize = 256, MediaFileCipher? cipher = null)
     {
         _cacheDir = cacheDir;
+        _agentBudget = new(cacheDir, true, 1L << 30);
         _maxSize = maxSize;
         _cipher = cipher;
         Directory.CreateDirectory(cacheDir);
@@ -36,6 +38,8 @@ public sealed class ThumbnailService : IDisposable
                 using var stream = OpenRead(path);
                 using var copy = new MemoryStream();
                 await stream.CopyToAsync(copy, token).ConfigureAwait(false);
+                try { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 return copy.ToArray();
             }
         }
@@ -54,6 +58,7 @@ public sealed class ThumbnailService : IDisposable
                 try { await File.WriteAllBytesAsync(temp, bytes, token).ConfigureAwait(false); File.Move(temp, path, true); }
                 finally { CleanupFailed(temp); }
             }
+            _agentBudget.Published(bytes.Length);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* The requested image is available even if the cache is full. */ }
         return bytes;
